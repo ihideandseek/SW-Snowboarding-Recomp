@@ -54,8 +54,11 @@ def main():
     img = Image(info, data)
     pd = dict(read_functions(data, info))
     for arg in sys.argv[2:]:
-        start = int(arg, 16)
-        end = start + pd[start] if start in pd else flow_extent(img, start, start + 0x4000)
+        if "-" in arg:  # explicit range: 0xSTART-0xEND
+            start, end = (int(x, 16) for x in arg.split("-"))
+        else:
+            start = int(arg, 16)
+            end = start + pd[start] if start in pd else flow_extent(img, start, start + 0x4000)
         print("; ---- sub_%08X (%d bytes)" % (start, end - start))
         for a in range(start, end, 4):
             print("  %08X  %08X  %s" % (a, img.u32(a), fmt(a, img.insn(a), img)))

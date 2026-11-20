@@ -14,26 +14,26 @@ disc images and extracted files out of git.
 |---|---|
 | Disc extraction (XGD2 / XDVDFS) | Done: `tools/xiso_extract.py` and the launcher (C++) |
 | XEX2 unpack (AES-128 retail key + basic compression) | Done: `tools/xex_extract.py`, `runtime/src/xex_loader.cpp` |
-| PowerPC → C++ recompiler (integer, FPU, AltiVec, VMX128) | Done: all 252 mnemonics used by the title, 73,011 functions, 929 jump tables |
+| PowerPC → C++ recompiler (integer, FPU, AltiVec, VMX128) | Done: all 252 mnemonics used by the title, 73,047 functions, 1,104 jump tables |
 | Kernel / XAM emulation | 271/271 imports implemented (threads, sync, files, memory, input, saves, video, audio) |
 | Window, D3D11 presenter, in-game settings overlay | Done |
 | Launcher (setup, settings, play) | Done |
-| GPU command processor (PM4 ring, indirect buffers, scratch write-back, fences, CPU callbacks, vblank) | Done (synchronisation only) |
+| GPU command processor (PM4 ring, indirect buffers, predicated tiling, scratch write-back, fences, CPU callbacks, XPS kicks, vblank) | Done (synchronisation only) |
 | **Xenos renderer (draw calls, shader microcode translation, textures, EDRAM resolves)** | **Not started.** Frames are not drawn yet; a status screen shows the game's frame and draw counters. |
 | **XMA audio decoding** | **Not started.** XMA contexts output silence; software-mixed audio is routed to XAudio2. |
 | Online / system link | Out of scope (offline stubs) |
 
 The game logic runs as recompiled native code. On boot the recompiled CRT and engine start 20 worker
 threads, Direct3D initialises the GPU ring buffer, the Bink and audio threads start, and the render loop
-submits frames at 60 Hz (about 28 draw calls per frame) through the emulated command processor. Nothing is
-drawn yet: graphics output needs a Xenos-to-D3D12/Vulkan renderer, which is the largest piece of remaining
-work (see *Roadmap*).
+submits frames at 60 Hz through the emulated command processor. Nothing is drawn yet: graphics output needs a
+Xenos-to-D3D12/Vulkan renderer, which is the largest piece of remaining work (see *Roadmap*).
 
-**Current boot frontier.** About 14 s in, after the publisher logo video (about 850 frames) the Bink thread
-exits and frame submission stops. D3D's worker on CPU 2 (`sub_821E92D8`) waits at a rendezvous for the CPU 3
-worker, which is still blocked on its per-CPU event. That event is normally signalled through a GPU→CPU
-callback (`INTERRUPT` + `sub_821E9788`). The next step is to find which packet or callback should wake the
-CPU 3 worker.
+**Current boot frontier.** The game plays the publisher logo video, then keeps running its front end at 60 Hz
+(about 40 draw calls per frame, with D3D's XPS worker threads servicing GPU callbacks). Pressing Start
+(`Enter`) loads the profile and save content (`DEFAULT.SAV`), plays the next video and moves on to a
+heavier scene of about 250 draw calls per frame. It runs without stalls or errors for as long as it has been
+tested (90 s). Without a renderer you cannot see which menu it is on, so further boot progress has to be
+checked through the log and the debug sampler.
 
 ## Requirements
 
@@ -101,7 +101,7 @@ runtime\ (guest memory · kernel/XAM HLE · GPU front end · audio · UI) ──
   VMX128 encodings (128 vector registers, `vpkd3d128`, `vrlimi128`, `vpermwi128`, …).
 - **Function discovery** (`tools/recomp/analyze.py`): `.pdata` unwind entries give 48,892 functions.
   Leaf functions in the gaps, `bl`/tail-branch targets, register save/restore helpers with several entry
-  points, and code pointers in data bring the total to 73,011. MSVC switch tables (absolute and
+  points, and code pointers in data bring the total to 73,047. MSVC switch tables (absolute and
   byte/halfword-offset forms) become C++ `switch` statements.
 - **Emitter** (`tools/recomp/emit.py`): one C++ function per guest function, operating on a
   `PPCContext`. Memory is accessed big-endian through a 4 GB host reservation (`base + guest_address`).
@@ -125,15 +125,25 @@ Linux Ghidra lane or any other PowerPC disassembler.
 
 - `SWSBR_SAMPLE=1` starts a sampler that every 4 s logs each guest thread's host call stack, resolved to
   `sub_XXXXXXXX` names through `SWSBR.map`, plus GPU counters.
-- `SWSBR_PEEK=addr,*addr` adds guest memory dumps to each sample (`*` dereferences once).
+- `SWSBR_PEEK=addr,*addr,addr:len` adds guest memory dumps to each sample (`*` dereferences once, `:len`
+  dumps `len` bytes, in hex).
+- `SWSBR_FIND=value` logs each physical-memory location holding that 32-bit value at every sample.
 - `SWSBR_PM4=1` traces command-processor packets.
 - `tools\run_test.ps1 -Seconds 20` runs the game with sampling and prints the log tail.
-- `python tools\recomp\disasm.py build\xex 0x82XXXXXX` prints a guest function listing.
+  `-Keys 13,32 -KeyAt 22` presses keys in the game window (here Enter, then Space) from 22 s on.
+- `python tools\recomp\disasm.py build\xex 0x82XXXXXX` prints a guest function listing;
+  `0x82XXXXXX-0x82YYYYYY` lists an address range.
 
 Hardware details the runtime reproduces, found during bring-up:
 
-- The 4 KB-page physical view (`0xE0000000`) sits 0x1000 above physical memory. Titles compute GPU
-  addresses with this offset, so `mem::gpu_to_guest` tracks which pages were allocated through that view.
+- The 4 KB-page physical view (`0xE0000000`) sits 0x1000 above physical memory: virtual `E0000000+x` is
+  physical `x+0x1000`. D3D converts E0 pointers to GPU addresses with that offset and reads them back
+  through the `0xC0000000` view (its XPS command streams work this way). The runtime therefore maps the
+  E0 view at a 4 KB section offset, which Windows 10 1803+ placeholders allow, so all three views alias the
+  same bytes as on the console.
+- D3D uses predicated tiling: it replays a command buffer once per EDRAM tile and flags per-tile packets
+  with header bit 0. Packets whose bin select does not overlap the bin mask (`SET_BIN_MASK*` /
+  `SET_BIN_SELECT*`) must be skipped. Running them anyway repeats GPU→CPU kicks and corrupts D3D's state.
 - D3D's GPU→CPU callbacks rely on `SCRATCH_REG*` write-back to `SCRATCH_ADDR`, on `D1MODE_VBLANK_STATUS`
   (register `0x1951`) bit 0 in the vblank handler, and on the interrupt running as the CPU in the packet mask
   (`PCR+0x10C`).

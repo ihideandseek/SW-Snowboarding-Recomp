@@ -4,7 +4,7 @@
 //   0x80000000-0x8FFFFFFF  executable image
 //   0xA0000000-0xBFFFFFFF  physical, 64 KB pages        } all three views alias the same
 //   0xC0000000-0xDFFFFFFF  physical, 16 MB pages        } 512 MB of physical memory
-//   0xE0000000-0xFFFFFFFF  physical, 4 KB pages         }
+//   0xE0000000-0xFFFFFFFF  physical, 4 KB pages         }  (E0000000+x aliases physical x+0x1000)
 #pragma once
 #include <cstdint>
 #include <cstring>
@@ -40,9 +40,9 @@ uint32_t physical_alloc(uint32_t size, uint32_t alignment, uint32_t page_size);
 bool physical_free(uint32_t addr);
 uint32_t physical_size(uint32_t addr);
 uint32_t to_physical(uint32_t addr);  // MmGetPhysicalAddress
-// GPU physical address -> guest virtual address of the CPU view that owns it. The 4 KB-page view at
-// 0xE0000000 is offset by 0x1000 from physical memory on real hardware (virtual E0000000+x == physical x+0x1000),
-// and titles rely on that when they compute GPU addresses themselves.
+// GPU physical address -> a guest virtual address that aliases it. The 4 KB-page view at 0xE0000000 is offset
+// by 0x1000 from physical memory, as on real hardware (virtual E0000000+x == physical x+0x1000); titles rely on
+// that when they compute GPU addresses themselves.
 uint32_t gpu_to_guest(uint32_t physical);
 // small system allocations (pool, kernel objects, thread stacks) from a dedicated heap
 uint32_t heap_alloc(uint32_t size, uint32_t align = 16);

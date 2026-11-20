@@ -97,13 +97,29 @@ void sampler_thread(std::vector<std::pair<uint32_t, HANDLE>> (*threads)()) {
         Sleep(4000);
         wchar_t peek[512];
         if (GetEnvironmentVariableW(L"SWSBR_PEEK", peek, 512)) {
-            // comma separated guest addresses; "*addr" dereferences once
+            // comma separated guest addresses; "*addr" dereferences once, "addr:len" dumps len bytes (hex)
             for (wchar_t* tok = wcstok(peek, L",", nullptr); tok; tok = wcstok(nullptr, L",", nullptr)) {
                 const bool deref = tok[0] == L'*';
-                uint32_t a = uint32_t(wcstoul(tok + deref, nullptr, 16));
+                wchar_t* end = nullptr;
+                uint32_t a = uint32_t(wcstoul(tok + deref, &end, 16));
+                const uint32_t len = (end && *end == L':') ? uint32_t(wcstoul(end + 1, nullptr, 16)) : 16;
                 if (deref) a = mem::r32(a);
-                LOGI("[peek] %08X: %08X %08X %08X %08X", a, mem::r32(a), mem::r32(a + 4), mem::r32(a + 8), mem::r32(a + 12));
+                if (a < 0x40000000) continue;  // unmapped low memory
+                for (uint32_t o = 0; o < len && o < 0x1000; o += 16)
+                    LOGI("[peek] %08X: %08X %08X %08X %08X", a + o, mem::r32(a + o), mem::r32(a + o + 4),
+                         mem::r32(a + o + 8), mem::r32(a + o + 12));
             }
+        }
+        if (GetEnvironmentVariableW(L"SWSBR_FIND", peek, 512)) {
+            // logs every 4-byte aligned location in physical memory (A0 view) holding the big-endian value
+            const uint32_t want = _byteswap_ulong(uint32_t(wcstoul(peek, nullptr, 16)));
+            int hits = 0;
+            for (uint32_t off = 0; off < 0x20000000 && hits < 32; off += 4)
+                if (*reinterpret_cast<const uint32_t*>(mem::host(0xA0000000 + off)) == want) {
+                    LOGI("[find] physical %08X: %08X %08X %08X %08X", off, mem::r32(0xA0000000 + off - 8),
+                         mem::r32(0xA0000000 + off - 4), mem::r32(0xA0000000 + off), mem::r32(0xA0000000 + off + 4));
+                    hits++;
+                }
         }
         const gpu::Stats g = gpu::stats();
         LOGI("[sample] gpu: ring=%d packets=%llu draws=%llu swaps=%llu vblanks=%llu wptr=%u rptr=%u", g.ring_initialized,
@@ -111,8 +127,9 @@ void sampler_thread(std::vector<std::pair<uint32_t, HANDLE>> (*threads)()) {
         for (auto& [id, h] : threads()) {
             LOGI("[sample] guest thread %u: %s", id, stack_of(h).c_str());
             if (PPCContext* c = kernel::thread_context(id))
-                LOGI("[sample]   r1=%08X r3=%08X r4=%08X r29=%08X r30=%08X r31=%08X lr=%08llX", c->r[1].u32, c->r[3].u32,
-                     c->r[4].u32, c->r[29].u32, c->r[30].u32, c->r[31].u32, c->lr);
+                LOGI("[sample]   r1=%08X r3=%08X r4=%08X r5=%08X r6=%08X r10=%08X r11=%08X r29=%08X r30=%08X r31=%08X lr=%08llX",
+                     c->r[1].u32, c->r[3].u32, c->r[4].u32, c->r[5].u32, c->r[6].u32, c->r[10].u32, c->r[11].u32,
+                     c->r[29].u32, c->r[30].u32, c->r[31].u32, c->lr);
         }
     }
 }

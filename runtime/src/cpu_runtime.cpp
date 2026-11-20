@@ -7,6 +7,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <atomic>
 #include <mutex>
 #include <unordered_set>
 
@@ -52,7 +53,10 @@ static bool report_once(uint64_t key) {
 }
 
 static PPC_FUNC(ppc_null_func) {
-    LOGW("Indirect call to null/unknown target, lr=%08llX r3=%08X", ctx.lr, ctx.r[3].u32);
+    static std::atomic<uint32_t> count{0};
+    const uint32_t n = ++count;
+    if (n <= 16 || (n & (n - 1)) == 0)  // first few, then at powers of two
+        LOGW("Indirect call to null target #%u, lr=%08llX r3=%08X", n, ctx.lr, ctx.r[3].u32);
 }
 
 PPCFunc* ppc_lookup_function(uint32_t guest) {

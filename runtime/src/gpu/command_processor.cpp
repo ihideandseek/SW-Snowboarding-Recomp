@@ -17,7 +17,7 @@ constexpr uint32_t kRegCount = 0x6000;
 constexpr uint32_t kMmioBase = 0x7FC80000;
 constexpr uint32_t REG_CP_RB_WPTR = 0x01C5;
 constexpr uint32_t REG_CP_RB_RPTR = 0x01C4;
-constexpr uint32_t REG_COHER_STATUS_HOST = 0x0A2F;
+constexpr uint32_t REG_COHER_STATUS_HOST = 0x0A31;
 constexpr uint32_t REG_RBBM_STATUS = 0x05D0;
 
 uint32_t g_regs[kRegCount];
@@ -116,10 +116,18 @@ void execute(Reader& r, uint32_t end_pos, int depth);
 
 bool g_trace = GetEnvironmentVariableW(L"SWSBR_PM4", nullptr, 0) != 0;
 
+// Predicated tiling: D3D replays a command buffer once per EDRAM tile and marks per-tile packets with the
+// predicate bit (header bit 0). Such a packet runs only when the current bin select overlaps the bin mask.
+uint64_t g_bin_mask = ~0ull, g_bin_select = ~0ull;
+
 void execute_type3(Reader& r, uint32_t header, int depth) {
     const uint32_t op = (header >> 8) & 0x7F;
     const uint32_t count = ((header >> 16) & 0x3FFF) + 1;
     const uint32_t start = r.pos;
+    if ((header & 1) && !(g_bin_mask & g_bin_select)) {
+        r.pos = start + count;
+        return;
+    }
     if (g_trace && op != 0x22 && op != 0x36 && op != 0x2D && op != 0x10) {
         Reader peek = r;
         uint32_t d[6] = {};
@@ -138,8 +146,36 @@ void execute_type3(Reader& r, uint32_t header, int depth) {
         case 0x2B:  // IM_LOAD_IMMEDIATE
         case 0x2F:  // LOAD_ALU_CONSTANT
         case 0x2E:  // LOAD_CONSTANT_CONTEXT
-        case 0x4B: case 0x50: case 0x51:  // bin control
+        case 0x4B:  // SET_BIN_BASE_OFFSET
         case 0x23:  // VIZ_QUERY
+            skip_rest();
+            break;
+        case 0x50: {  // SET_BIN_MASK (64-bit)
+            const uint64_t hi = r.read(), lo = r.read();
+            g_bin_mask = (hi << 32) | lo;
+            skip_rest();
+            break;
+        }
+        case 0x51: {  // SET_BIN_SELECT (64-bit)
+            const uint64_t hi = r.read(), lo = r.read();
+            g_bin_select = (hi << 32) | lo;
+            skip_rest();
+            break;
+        }
+        case 0x60:  // SET_BIN_MASK_LO
+            g_bin_mask = (g_bin_mask & 0xFFFFFFFF00000000ull) | r.read();
+            skip_rest();
+            break;
+        case 0x61:  // SET_BIN_MASK_HI
+            g_bin_mask = (g_bin_mask & 0xFFFFFFFFull) | (uint64_t(r.read()) << 32);
+            skip_rest();
+            break;
+        case 0x62:  // SET_BIN_SELECT_LO
+            g_bin_select = (g_bin_select & 0xFFFFFFFF00000000ull) | r.read();
+            skip_rest();
+            break;
+        case 0x63:  // SET_BIN_SELECT_HI
+            g_bin_select = (g_bin_select & 0xFFFFFFFFull) | (uint64_t(r.read()) << 32);
             skip_rest();
             break;
         case 0x22:  // DRAW_INDX

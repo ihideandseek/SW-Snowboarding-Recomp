@@ -18,8 +18,13 @@ constexpr uint32_t kPhysicalSize = 0x20000000;  // 512 MB
 constexpr uint32_t kVirtualLo = 0x40000000, kVirtualHi = 0x7F000000;
 constexpr uint32_t kHeapLo = 0x70000000, kHeapHi = 0x7F000000;  // system heap lives at the top of virtual
 
+// On the console the 4 KB-page view is offset from physical memory: virtual 0xE0000000+x is physical x+0x1000.
+// Titles depend on it (D3D converts E0 pointers to GPU addresses with the +0x1000 and reads them back through
+// the 0xC0000000 view), so the E0 view maps the section starting at offset 0x1000. Its last 4 KB page has no
+// physical memory behind it.
+constexpr uint32_t kE0Offset = 0x1000;
+
 HANDLE g_physical_section = nullptr;
-uint8_t g_phys_e0[kPhysicalSize >> 12];  // 1 = section page allocated through the 0xE0000000 view
 std::mutex g_lock;
 
 // Simple first-fit range allocator over [lo, hi).
@@ -98,7 +103,7 @@ bool init() {
         return VirtualFree(g_base + off, size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) != 0;
     };
     if (!split(0, 0xA0000000) || !split(0xA0000000, kPhysicalSize) || !split(0xC0000000, kPhysicalSize) ||
-        !split(0xE0000000, kPhysicalSize)) {
+        !split(0xE0000000, kPhysicalSize - kE0Offset) || !split(0x100000000ull - kE0Offset, kE0Offset)) {
         LOGE("Failed to split guest placeholder (%lu)", GetLastError());
         return false;
     }
@@ -108,12 +113,19 @@ bool init() {
         LOGE("Failed to create physical memory section (%lu)", GetLastError());
         return false;
     }
-    for (uint64_t view : {0xA0000000ull, 0xC0000000ull, 0xE0000000ull}) {
-        if (!MapViewOfFile3(g_physical_section, nullptr, g_base + view, 0, kPhysicalSize, MEM_REPLACE_PLACEHOLDER,
-                            PAGE_READWRITE, nullptr, 0)) {
-            LOGE("Failed to map physical view at %08llX (%lu)", view, GetLastError());
+    struct View { uint64_t guest; uint64_t offset; };
+    for (const View v : {View{0xA0000000ull, 0}, View{0xC0000000ull, 0}, View{0xE0000000ull, kE0Offset}}) {
+        if (!MapViewOfFile3(g_physical_section, nullptr, g_base + v.guest, v.offset, kPhysicalSize - v.offset,
+                            MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0)) {
+            LOGE("Failed to map physical view at %08llX (%lu)", v.guest, GetLastError());
             return false;
         }
+    }
+    // the top page of the E0 range has no physical backing; give it private memory so stray accesses don't fault
+    if (!VirtualAlloc2(nullptr, g_base + 0x100000000ull - kE0Offset, kE0Offset, MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER,
+                       PAGE_READWRITE, nullptr, 0)) {
+        LOGE("Failed to commit top guest page (%lu)", GetLastError());
+        return false;
     }
     // the low 2.5 GB is ordinary reserved memory; commit lazily per allocation
     if (!VirtualAlloc2(nullptr, g_base, 0xA0000000, MEM_RESERVE | MEM_REPLACE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0)) {
@@ -158,29 +170,25 @@ uint32_t physical_alloc(uint32_t size, uint32_t alignment, uint32_t page_size) {
     std::lock_guard lk(g_lock);
     if (alignment < page_size) alignment = page_size;
     if (alignment < 0x1000) alignment = 0x1000;
-    const bool e0 = page_size < 0x10000;
-    // E0 allocations reserve one extra 4 KB page so their +0x1000 physical image never overlaps a neighbour
-    uint32_t p = g_physical.alloc(e0 ? size + 0x1000 : size, alignment);
+    const uint32_t p = g_physical.alloc(size, alignment);  // physical offset, always >= 0x10000
     if (!p) return 0;
     memset(g_base + 0xA0000000 + p, 0, size);
-    if (e0) memset(g_phys_e0 + (p >> 12), 1, ((size + 0xFFF) >> 12) + 1);
     // choose the view that matches the requested page size, like the real kernel
     if (page_size >= 0x1000000) return 0xC0000000 + p;
     if (page_size >= 0x10000) return 0xA0000000 + p;
-    return 0xE0000000 + p;
+    return 0xE0000000 + p - kE0Offset;
 }
 
+// guest address in one of the physical views -> offset in physical memory
 static uint32_t phys_offset(uint32_t addr) {
+    if (addr >= 0xE0000000) return (addr - 0xE0000000 + kE0Offset) & (kPhysicalSize - 1);
     if (addr >= 0xA0000000) return (addr - 0xA0000000) & (kPhysicalSize - 1);
     return addr & (kPhysicalSize - 1);
 }
 
 bool physical_free(uint32_t addr) {
     std::lock_guard lk(g_lock);
-    const uint32_t off = phys_offset(addr);
-    const uint32_t size = g_physical.free(off);
-    if (size && addr >= 0xE0000000) memset(g_phys_e0 + (off >> 12), 0, (size + 0xFFF) >> 12);
-    return size != 0;
+    return g_physical.free(phys_offset(addr)) != 0;
 }
 
 uint32_t physical_size(uint32_t addr) {
@@ -189,15 +197,12 @@ uint32_t physical_size(uint32_t addr) {
 }
 
 uint32_t to_physical(uint32_t addr) {
-    if (addr >= 0xE0000000) return ((addr - 0xE0000000) + 0x1000) & (kPhysicalSize - 1);
     if (addr >= 0xA0000000) return phys_offset(addr);
     return addr & 0x1FFFFFFF;
 }
 
 uint32_t gpu_to_guest(uint32_t physical) {
-    const uint32_t p = physical & (kPhysicalSize - 1);
-    if (p >= 0x1000 && g_phys_e0[(p - 0x1000) >> 12]) return 0xE0000000 + (p - 0x1000);
-    return 0xA0000000 + p;
+    return 0xA0000000 + (physical & (kPhysicalSize - 1));  // every view aliases the same memory
 }
 
 uint32_t heap_alloc(uint32_t size, uint32_t align) {
@@ -232,7 +237,7 @@ bool query(uint32_t addr, uint32_t* region_base, uint32_t* region_size, bool* co
     if (addr >= 0xA0000000) {
         uint32_t b, s;
         if (g_physical.find(phys_offset(addr), &b, &s)) {
-            *region_base = (addr & 0xE0000000) + b;
+            *region_base = addr >= 0xE0000000 ? 0xE0000000 + b - kE0Offset : (addr & 0xE0000000) + b;
             *region_size = s;
             *committed = true;
             return true;

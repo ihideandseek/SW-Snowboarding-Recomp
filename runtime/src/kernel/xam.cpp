@@ -13,6 +13,7 @@
 namespace fs = std::filesystem;
 
 namespace kernel {
+const bool g_xtrace = GetEnvironmentVariableW(L"SWSBR_XTRACE", nullptr, 0) != 0;
 namespace {
 
 // ---- input --------------------------------------------------------------------------------------
@@ -86,6 +87,29 @@ std::wstring content_root() {
     std::wstring d = user_data_dir() + L"\\content";
     fs::create_directories(d);
     return d;
+}
+
+// Content folders keep their XCONTENT type in a sidecar file next to them (<name>.xtype). Folders without one
+// are save games (type 1), the only kind the runtime creates.
+uint32_t content_type_of(const fs::path& dir) {
+    std::error_code ec;
+    const fs::path side = dir.parent_path() / (dir.filename().wstring() + L".xtype");
+    if (!fs::exists(side, ec)) return 1;
+    FILE* f = _wfopen(side.c_str(), L"rb");
+    uint32_t t = 1;
+    if (f) {
+        if (fscanf(f, "%x", &t) != 1) t = 1;
+        fclose(f);
+    }
+    return t;
+}
+void set_content_type(const fs::path& dir, uint32_t type) {
+    if (type == 1) return;
+    FILE* f = _wfopen((dir.parent_path() / (dir.filename().wstring() + L".xtype")).c_str(), L"wb");
+    if (f) {
+        fprintf(f, "%X\n", type);
+        fclose(f);
+    }
 }
 
 struct EnumObject : Object {
@@ -261,13 +285,17 @@ KFUNC(XamContentCreateEx) {
         std::error_code ec;
         if (mode == 2 || mode == 5) fs::remove_all(dir, ec);
         fs::create_directories(dir, ec);
+        if (!exists) set_content_type(dir, mem::r32(data + 4));
         vfs_add_link(root, dir);
         if (disp_ptr) mem::w32(disp_ptr, exists && mode != 2 ? 2 : 1);  // 1 created, 2 opened
         LOGI("Content '%s' mounted as %s:", name.c_str(), root.c_str());
     }
+    XTRACE("XT XamContentCreateEx(root %s, name %s, device %u, flags %X) -> %X", root.c_str(), name.c_str(),
+           mem::r32(data), flags, result);
     ret(ctx, overlapped ? complete_overlapped(overlapped, result) : result);
 }
 KFUNC(XamContentClose) {
+    XTRACE("XT XamContentClose(%s)", guest_cstr(arg(ctx, 0)).c_str());
     vfs_remove_link(guest_cstr(arg(ctx, 0)));
     const uint32_t ov = arg(ctx, 1);
     ret(ctx, ov ? complete_overlapped(ov, X_ERROR_SUCCESS) : X_ERROR_SUCCESS);
@@ -284,15 +312,20 @@ KFUNC(XamContentDelete) {
     ret(ctx, ov ? complete_overlapped(ov, X_ERROR_SUCCESS) : X_ERROR_SUCCESS);
 }
 KFUNC(XamContentCreateEnumerator) {
+    XTRACE("XT XamContentCreateEnumerator(user %u, device %u, type %X, flags %X, max %u)", arg(ctx, 0), arg(ctx, 1),
+           arg(ctx, 2), arg(ctx, 3), arg(ctx, 4));
     // (user, device_id, content_type, flags, max_items, buffer_size_ptr, handle_ptr)
     auto e = std::make_shared<EnumObject>();
     std::error_code ec;
+    const uint32_t want_type = arg(ctx, 2), want_device = arg(ctx, 1);
     for (auto& d : fs::directory_iterator(content_root(), ec)) {
         if (!d.is_directory()) continue;
+        const uint32_t type = content_type_of(d.path());
+        if ((want_type && type != want_type) || (want_device && want_device != 1)) continue;
         std::vector<uint8_t> item(0x134, 0);
         auto put32 = [&](size_t o, uint32_t v) { for (int i = 0; i < 4; i++) item[o + i] = uint8_t(v >> (24 - i * 8)); };
         put32(0, 1);
-        put32(4, arg(ctx, 2));
+        put32(4, type);
         const std::wstring n = d.path().filename().wstring();
         for (size_t i = 0; i < n.size() && i < 127; i++) {
             item[8 + i * 2] = 0;
@@ -306,6 +339,7 @@ KFUNC(XamContentCreateEnumerator) {
     ret(ctx, X_ERROR_SUCCESS);
 }
 KFUNC(XamContentGetDeviceData) {
+    XTRACE("XT XamContentGetDeviceData(%u)", arg(ctx, 0));
     // (device_id, XDEVICE_DATA { be32 id; be32 type; be64 total; be64 free; wchar name[28] })
     const uint32_t out = arg(ctx, 1);
     memset(mem::host(out), 0, 0x50);
@@ -318,6 +352,7 @@ KFUNC(XamContentGetDeviceData) {
     ret(ctx, X_ERROR_SUCCESS);
 }
 KFUNC(XamContentGetCreator) {
+    XTRACE("XT XamContentGetCreator");
     if (arg(ctx, 2)) mem::w32(arg(ctx, 2), 1);
     if (arg(ctx, 3)) mem::w64(arg(ctx, 3), kXuid);
     const uint32_t ov = arg(ctx, 4);
@@ -327,12 +362,14 @@ KFUNC(XamContentGetCreator) {
 // ---------------------------------------------------------------------------------------------
 // System UI (no dashboard on PC: complete immediately)
 KFUNC(XamShowDeviceSelectorUI) {
+    XTRACE("XT XamShowDeviceSelectorUI(user %u, type %X, flags %X, total %u)", arg(ctx, 0), arg(ctx, 1), arg(ctx, 2), arg(ctx, 3));
     // (user, content_type, content_flags, total_requested, device_id_ptr, overlapped)
     if (arg(ctx, 4)) mem::w32(arg(ctx, 4), 1);
     ret(ctx, complete_overlapped(arg(ctx, 5), X_ERROR_SUCCESS));
 }
 KFUNC(XamShowSigninUI) { ret(ctx, X_ERROR_SUCCESS); }
 KFUNC(XamShowMessageBoxUIEx) {
+    XTRACE("XT XamShowMessageBoxUIEx");
     // (user, title, text, button_count, buttons, focus, flags, result_ptr, overlapped)
     const uint32_t sp = ctx.r[1].u32;
     const uint32_t result_ptr = arg(ctx, 7), overlapped = mem::r32(sp + 0x54);
@@ -367,6 +404,7 @@ KFUNC(XNotifyGetNext) {
     const uint32_t match = arg(ctx, 1);
     for (auto it = n->queue.begin(); it != n->queue.end(); ++it) {
         if (match && it->first != match) continue;
+        XTRACE("XT XNotifyGetNext -> %X (%X)", it->first, it->second);
         if (arg(ctx, 2)) mem::w32(arg(ctx, 2), it->first);
         if (arg(ctx, 3)) mem::w32(arg(ctx, 3), it->second);
         n->queue.erase(it);

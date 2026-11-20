@@ -28,10 +28,9 @@ threads, Direct3D initialises the GPU ring buffer, the Bink and audio threads st
 submits frames at 60 Hz through the emulated command processor, which hands draws to the Direct3D 11 renderer.
 
 **Current boot frontier.** The publisher logo videos, the title screen ("Press the Start button"), the in-engine
-3D intro flyover and the rider and inventory menus all render at 60 fps. After Start, the game reports
-"Load failed. The storage device in use has been removed" for the existing save. Choosing *Continue without
-using savegames* (`Space`) leads into the menus. The save-device emulation is the next thing to fix, and
-gameplay itself has not been checked yet.
+3D intro flyover and the rider, inventory and board menus all render at 60 fps. Pressing Start loads the
+save (`userdata\content\DEFAULT.SAV`), and the game writes it back when the profile changes. Gameplay itself
+has not been checked yet.
 
 ## Requirements
 
@@ -137,6 +136,8 @@ Linux Ghidra lane or any other PowerPC disassembler.
 - `SWSBR_DUMP_SHADERS=1` writes each translated shader's microcode and HLSL to `shader_cache\`.
 - `SWSBR_RLOG=1` logs every new texture, EDRAM target and resolve layout.
 - `SWSBR_CPU_RESOLVE=1` resolves through the CPU into guest memory instead of keeping resolves on the GPU.
+- `SWSBR_XTRACE=1` logs XAM content/device/notification calls and file operations on save content (with a
+  guest backtrace for reads).
 
 Hardware details the runtime reproduces, found during bring-up:
 
@@ -157,6 +158,11 @@ Hardware details the runtime reproduces, found during bring-up:
   and format. Views of the same EDRAM with different MSAA modes share it, and resolves average the samples.
 - Pixel shader float constants always start at `c256` of the 512-entry constant file.
 - The texture fetch constant passed to `VdSwap` holds a CPU address (E0 view), not a GPU one.
+- Files opened for overlapped I/O must report `STATUS_PENDING` from reads and writes even when the data is
+  already there: the save loader calls `GetLastError()` after `ReadFile` and treats anything other than
+  `ERROR_IO_PENDING` as "storage device removed".
+- Content enumeration must filter by content type: the title enumerates marketplace content (type 2) at boot
+  and would otherwise mount the save folder as DLC.
 
 ### Renderer
 
@@ -180,7 +186,6 @@ and tiling formulas follow the documentation in [Xenia](https://github.com/xenia
 
 1. **Renderer completion.** Texture mip levels and packed mips, 3D and array textures, point sprites,
    gamma-correct EDRAM formats, depth bias. After that the render-scale and MSAA settings can take effect.
-   Save-device emulation ("storage device removed" after Start).
 2. **XMA decoding** for music and streamed sounds (`Data360_StreamedSounds*.forge`).
 3. Function overrides for hot paths (memcpy/memset, critical sections) and frame pacing.
 

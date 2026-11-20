@@ -23,6 +23,10 @@
 
 namespace kernel {
 
+// SWSBR_XTRACE=1: log XAM content/device/notification calls and file opens (development aid)
+extern const bool g_xtrace;
+#define XTRACE(...) do { if (kernel::g_xtrace) LOGI(__VA_ARGS__); } while (0)
+
 // status codes
 constexpr uint32_t X_STATUS_SUCCESS = 0x00000000;
 constexpr uint32_t X_STATUS_PENDING = 0x00000103;

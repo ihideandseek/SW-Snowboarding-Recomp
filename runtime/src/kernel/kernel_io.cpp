@@ -109,16 +109,26 @@ struct FileObject : Object {
     FileObject() : Object(ObjType::File) {}
     ~FileObject() override {
         if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        if (done) CloseHandle(done);
     }
+    // I/O completes before the call returns, so a wait on the file handle itself is always satisfied
+    HANDLE wait_handle() override { return done; }
+    HANDLE done = CreateEventW(nullptr, TRUE, TRUE, nullptr);
     HANDLE h = INVALID_HANDLE_VALUE;
     std::wstring path;
     bool is_dir = false;
+    // Opened without FILE_SYNCHRONOUS_IO_ALERT/NONALERT (i.e. FILE_FLAG_OVERLAPPED): reads and writes report
+    // STATUS_PENDING like the console does, even though they complete immediately. Titles check for
+    // ERROR_IO_PENDING after an overlapped ReadFile and treat anything else as a failed device.
+    bool async = false;
     uint64_t position = 0;
     // directory enumeration
     std::vector<fs::directory_entry> entries;
     size_t next_entry = 0;
     bool listed = false;
 };
+
+static bool traced(const FileObject* f) { return g_xtrace && f && f->path.find(L"\content") != std::wstring::npos; }
 
 static std::wstring path_of_handle(uint32_t h) {
     auto f = std::dynamic_pointer_cast<FileObject>(get_handle(h));
@@ -181,6 +191,7 @@ static uint32_t open_file(uint32_t handle_ptr, uint32_t access, uint32_t obj_att
     const bool want_dir = options & 0x1;
     auto f = std::make_shared<FileObject>();
     f->path = path;
+    f->async = !(options & 0x30);
     uint32_t info = 1;  // FILE_OPENED
     if (want_dir || (exists && (attr & FILE_ATTRIBUTE_DIRECTORY))) {
         if (!exists) {
@@ -226,10 +237,12 @@ static uint32_t open_file(uint32_t handle_ptr, uint32_t access, uint32_t obj_att
             else if (e == ERROR_ACCESS_DENIED) st = X_STATUS_ACCESS_DENIED;
             set_io_status(iosb, st, 0);
             LOGT("open '%s' failed (%lu)", guest.c_str(), e);
+            XTRACE("XT open '%s' failed (%lu)", guest.c_str(), e);
             return st;
         }
     }
     LOGT("open '%s' -> %ls", guest.c_str(), path.c_str());
+    XTRACE("XT open '%s' -> %ls (options %X)", guest.c_str(), path.c_str(), options);
     mem::w32(handle_ptr, add_handle(f));
     set_io_status(iosb, X_STATUS_SUCCESS, info);
     return X_STATUS_SUCCESS;
@@ -273,10 +286,24 @@ KFUNC(NtReadFile) {
     }
     f->position = off + got;
     const uint32_t st = (got == 0 && len != 0) ? X_STATUS_END_OF_FILE : X_STATUS_SUCCESS;
+    if (traced(f.get())) {
+        // guest back-chain walk: saved LR sits 8 bytes below each caller frame
+        char bt[160] = {};
+        int n = 0;
+        uint32_t sp = ctx.r[1].u32;
+        for (int i = 0; i < 6 && sp >= 0x40000000 && sp < 0x80000000; i++) {
+            const uint32_t next = mem::r32(sp);
+            if (next <= sp || next >= 0x80000000) break;
+            n += snprintf(bt + n, sizeof(bt) - n, " %08X", mem::r32(next - 8));
+            sp = next;
+        }
+        XTRACE("XT read %ls off %llu len %u -> %u st %X lr %08llX bt%s", f->path.c_str(), off, len, got, st,
+               uint64_t(ctx.lr), bt);
+    }
     set_io_status(iosb, st, got);
     signal_event(arg(ctx, 1));
     if (arg(ctx, 2)) LOGW("NtReadFile APC completion routine not supported");
-    ret(ctx, st);
+    ret(ctx, f->async ? X_STATUS_PENDING : st);
 }
 
 KFUNC(NtReadFileScatter) {
@@ -301,7 +328,7 @@ KFUNC(NtReadFileScatter) {
     f->position = off + total;
     set_io_status(iosb, X_STATUS_SUCCESS, total);
     signal_event(arg(ctx, 1));
-    ret(ctx, X_STATUS_SUCCESS);
+    ret(ctx, f->async ? X_STATUS_PENDING : X_STATUS_SUCCESS);
 }
 
 KFUNC(NtWriteFile) {
@@ -319,9 +346,10 @@ KFUNC(NtWriteFile) {
     DWORD put = 0;
     WriteFile(f->h, mem::host(buf), len, &put, &ov);
     f->position = off + put;
+    if (traced(f.get())) XTRACE("XT write %ls off %llu len %u -> %u", f->path.c_str(), off, len, put);
     set_io_status(iosb, X_STATUS_SUCCESS, put);
     signal_event(arg(ctx, 1));
-    ret(ctx, X_STATUS_SUCCESS);
+    ret(ctx, f->async ? X_STATUS_PENDING : X_STATUS_SUCCESS);
 }
 
 KFUNC(NtFlushBuffersFile) {
@@ -343,6 +371,7 @@ KFUNC(NtQueryInformationFile) {
         size = uint64_t(li.QuadPart);
     }
     uint32_t written = 0;
+    if (traced(f.get())) XTRACE("XT query info %ls class %u size %llu", f->path.c_str(), cls, size);
     switch (cls) {
         case 4: {  // FileBasicInformation
             WIN32_FILE_ATTRIBUTE_DATA d;
@@ -398,6 +427,7 @@ KFUNC(NtSetInformationFile) {
     auto f = get_as<FileObject>(arg(ctx, 0));
     const uint32_t iosb = arg(ctx, 1), in = arg(ctx, 2), cls = arg(ctx, 4);
     if (!f) return ret(ctx, X_STATUS_INVALID_HANDLE);
+    if (traced(f.get())) XTRACE("XT set info %ls class %u value %llu", f->path.c_str(), cls, mem::r64(in));
     switch (cls) {
         case 14:  // position
             f->position = mem::r64(in);
@@ -450,6 +480,7 @@ KFUNC(NtQueryDirectoryFile) {
     const uint32_t iosb = arg(ctx, 4), out = arg(ctx, 5), len = arg(ctx, 6), pat_ptr = arg(ctx, 7);
     const uint32_t restart = mem::r32(ctx.r[1].u32 + 0x54);
     if (!f || !f->is_dir) return ret(ctx, X_STATUS_INVALID_HANDLE);
+    if (traced(f.get())) XTRACE("XT query dir %ls pattern %s restart %u", f->path.c_str(), pat_ptr ? ansi_string(pat_ptr).c_str() : "*", restart);
     if (!f->listed || restart) {
         f->entries.clear();
         f->next_entry = 0;
@@ -503,6 +534,10 @@ KFUNC(NtQueryDirectoryFile) {
 KFUNC(NtQueryVolumeInformationFile) {
     // (handle, iosb, info_ptr, length, class)
     const uint32_t iosb = arg(ctx, 1), out = arg(ctx, 2), cls = arg(ctx, 4);
+    {
+        auto vf = get_as<FileObject>(arg(ctx, 0));
+        if (traced(vf.get())) XTRACE("XT query volume %ls class %u", vf->path.c_str(), cls);
+    }
     switch (cls) {
         case 1:  // FileFsVolumeInformation
             mem::w64(out, 0);

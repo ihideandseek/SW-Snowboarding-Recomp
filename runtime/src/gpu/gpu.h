@@ -23,6 +23,8 @@ uint32_t reg(uint32_t index);
 
 // called by VdSwap
 void on_swap(uint32_t frontbuffer_phys, uint32_t width, uint32_t height);
+// first payload dword of the NOP packet VdSwap leaves in the ring: marker, front buffer address, 6 fetch dwords
+extern const uint32_t kSwapMarker;
 // set from VdSetGraphicsInterruptCallback
 void set_interrupt_callback(uint32_t callback, uint32_t user_data);
 void init_ring_buffer(uint32_t phys, uint32_t size_log2);

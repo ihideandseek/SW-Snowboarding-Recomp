@@ -1,8 +1,11 @@
 // PM4 command processor. It consumes the ring buffer the title's Direct3D writes, keeps the register
-// file, executes synchronisation packets (memory writes, fences, waits, interrupts) and counts draws.
-// Draw execution / Xenos shader translation is not implemented yet: frames are not rendered.
+// file, executes synchronisation packets (memory writes, fences, waits, interrupts) and hands shader loads,
+// draws, resolves and swaps to the Direct3D 11 renderer (renderer.cpp).
 #include "gpu.h"
+#include "renderer.h"
 #include "../kernel/kernel.h"
+
+#include <vector>
 
 #include <atomic>
 #include <timeapi.h>
@@ -120,6 +123,11 @@ bool g_trace = GetEnvironmentVariableW(L"SWSBR_PM4", nullptr, 0) != 0;
 // predicate bit (header bit 0). Such a packet runs only when the current bin select overlaps the bin mask.
 uint64_t g_bin_mask = ~0ull, g_bin_select = ~0ull;
 
+}  // namespace
+// VdSwap writes this marker into the NOP packet it leaves in the ring (see kernel_video.cpp)
+extern const uint32_t kSwapMarker = 0x53574150;  // 'SWAP'
+namespace {
+
 void execute_type3(Reader& r, uint32_t header, int depth) {
     const uint32_t op = (header >> 8) & 0x7F;
     const uint32_t count = ((header >> 16) & 0x3FFF) + 1;
@@ -136,15 +144,52 @@ void execute_type3(Reader& r, uint32_t header, int depth) {
     }
     auto skip_rest = [&] { r.pos = start + count; };
     switch (op) {
-        case 0x10:  // NOP
+        case 0x10: {  // NOP; VdSwap leaves its swap marker in one
+            if (count >= 9) {
+                Reader peek = r;
+                if (peek.read() == kSwapMarker) {
+                    uint32_t words[7];
+                    for (uint32_t& w : words) w = peek.read();
+                    render::swap(words[0], words + 1);
+                }
+            }
+            skip_rest();
+            break;
+        }
+        case 0x27: {  // IM_LOAD: shader microcode from memory
+            const uint32_t addr_type = r.read(), start_size = r.read();
+            const uint32_t size = start_size & 0xFFFF;
+            std::vector<uint32_t> words(size);
+            for (uint32_t i = 0; i < size; i++) words[i] = mem::r32(phys((addr_type & ~3u) + i * 4));
+            render::load_shader((addr_type & 3) == 1, words.data(), size);
+            skip_rest();
+            break;
+        }
+        case 0x2B: {  // IM_LOAD_IMMEDIATE: shader microcode inline
+            const uint32_t type = r.read(), start_size = r.read();
+            const uint32_t size = std::min<uint32_t>(start_size & 0xFFFF, count - 2);
+            std::vector<uint32_t> words(size);
+            for (uint32_t i = 0; i < size; i++) words[i] = r.read();
+            render::load_shader((type & 3) == 1, words.data(), size);
+            skip_rest();
+            break;
+        }
+        case 0x2F: {  // LOAD_ALU_CONSTANT: constants from memory
+            const uint32_t address = r.read() & 0x3FFFFFFF, offset_type = r.read(), size = r.read() & 0xFFF;
+            static const uint32_t bases[] = {0x4000, 0x4800, 0x4900, 0x4908, 0x2000};
+            const uint32_t type = (offset_type >> 16) & 0xFF;
+            if (type < 5) {
+                uint32_t index = bases[type] + (offset_type & 0x7FF);
+                for (uint32_t i = 0; i < size; i++) write_register(index++, mem::r32(phys(address + i * 4)));
+            }
+            skip_rest();
+            break;
+        }
         case 0x48:  // ME_INIT
         case 0x26:  // WAIT_FOR_IDLE
         case 0x3B:  // INVALIDATE_STATE
         case 0x5E:  // CONTEXT_UPDATE
         case 0x4A:  // SET_SHADER_BASES
-        case 0x27:  // IM_LOAD
-        case 0x2B:  // IM_LOAD_IMMEDIATE
-        case 0x2F:  // LOAD_ALU_CONSTANT
         case 0x2E:  // LOAD_CONSTANT_CONTEXT
         case 0x4B:  // SET_BIN_BASE_OFFSET
         case 0x23:  // VIZ_QUERY
@@ -178,10 +223,35 @@ void execute_type3(Reader& r, uint32_t header, int depth) {
             g_bin_select = (g_bin_select & 0xFFFFFFFFull) | (uint64_t(r.read()) << 32);
             skip_rest();
             break;
-        case 0x22:  // DRAW_INDX
-        case 0x36:  // DRAW_INDX_2
-        case 0x34: case 0x35:
-        {
+        case 0x22:    // DRAW_INDX (viz query token, initiator, [index base, index size])
+        case 0x36: {  // DRAW_INDX_2 (initiator, [inline indices])
+            if (op == 0x22) r.read();
+            const uint32_t initiator = r.read();
+            write_register(0x21FC, initiator);
+            render::IndexInfo ii{};
+            const uint32_t source = (initiator >> 6) & 3;
+            if (source == 0 && r.pos - start + 2 <= count) {  // DMA
+                ii.indexed = true;
+                ii.base = r.read();
+                const uint32_t dma_size = r.read();
+                ii.endian = dma_size >> 30;
+                ii.is32 = (initiator >> 11) & 1;
+                ii.base &= ii.is32 ? ~3u : ~1u;
+                write_register(0x21FA, ii.base);
+                write_register(0x21FB, dma_size);
+            }
+            const uint32_t num = initiator >> 16;
+            ii.count = num;
+            const uint32_t viz = g_regs[0x2293];
+            if (source != 1 && !((viz & 1) && ((viz >> 7) & 1))) render::draw(g_regs, initiator & 0x3F, num, ii);
+            {
+                std::lock_guard lk(g_stats_lock);
+                g_stats.draws++;
+            }
+            skip_rest();
+            break;
+        }
+        case 0x34: case 0x35: {
             std::lock_guard lk(g_stats_lock);
             g_stats.draws++;
             skip_rest();

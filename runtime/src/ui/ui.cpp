@@ -1,11 +1,12 @@
 #include "ui.h"
 #include "../config.h"
 #include "../gpu/gpu.h"
+#include "../gpu/renderer.h"
 #include "../log.h"
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
-#include <dxgi1_2.h>
+#include <dxgi1_3.h>
 #include <Xinput.h>
 #include <algorithm>
 #include <atomic>
@@ -30,9 +31,14 @@ HWND g_hwnd = nullptr;
 ID3D11Device* g_dev = nullptr;
 ID3D11DeviceContext* g_ctx = nullptr;
 IDXGISwapChain1* g_swap = nullptr;
+// The GPU thread shares the immediate context; a blocking Present would hold the device lock for a whole vblank.
+// The waitable swap chain lets the UI thread wait for the next frame slot before touching the device.
+HANDLE g_frame_wait = nullptr;
+constexpr UINT kSwapFlags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 ID3D11RenderTargetView* g_rtv = nullptr;
 ID3D11VertexShader* g_vs = nullptr;
 ID3D11PixelShader* g_ps = nullptr;
+ID3D11PixelShader* g_ps_img = nullptr;
 ID3D11InputLayout* g_layout = nullptr;
 ID3D11Buffer* g_vb = nullptr;
 ID3D11Buffer* g_cb = nullptr;
@@ -186,6 +192,10 @@ float4 ps(P p) : SV_Target {
     float a = font.Sample(samp, p.uv).r;
     return float4(saturate(p.col.rgb * brightness), p.col.a * a);
 }
+Texture2D img : register(t1);
+float4 ps_img(P p) : SV_Target {
+    return float4(saturate(img.Sample(samp, p.uv).rgb * brightness), 1.0);
+}
 )";
 
 void create_rtv() {
@@ -213,23 +223,32 @@ bool init_d3d() {
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     sd.BufferCount = 2;
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+    sd.Flags = kSwapFlags;
     HRESULT hr = factory->CreateSwapChainForHwnd(g_dev, g_hwnd, &sd, nullptr, nullptr, &g_swap);
     factory->MakeWindowAssociation(g_hwnd, DXGI_MWA_NO_ALT_ENTER);
     factory->Release();
     adapter->Release();
     dxdev->Release();
     if (FAILED(hr)) return false;
+    IDXGISwapChain2* sc2 = nullptr;
+    if (SUCCEEDED(g_swap->QueryInterface(__uuidof(IDXGISwapChain2), (void**)&sc2))) {
+        sc2->SetMaximumFrameLatency(1);
+        g_frame_wait = sc2->GetFrameLatencyWaitableObject();
+        sc2->Release();
+    }
     create_rtv();
 
-    ID3DBlob *vsb = nullptr, *psb = nullptr, *err = nullptr;
+    ID3DBlob *vsb = nullptr, *psb = nullptr, *pib = nullptr, *err = nullptr;
     if (FAILED(D3DCompile(kShader, strlen(kShader), "ui", nullptr, nullptr, "vs", "vs_5_0", 0, 0, &vsb, &err)) ||
-        FAILED(D3DCompile(kShader, strlen(kShader), "ui", nullptr, nullptr, "ps", "ps_5_0", 0, 0, &psb, &err))) {
+        FAILED(D3DCompile(kShader, strlen(kShader), "ui", nullptr, nullptr, "ps", "ps_5_0", 0, 0, &psb, &err)) ||
+        FAILED(D3DCompile(kShader, strlen(kShader), "ui", nullptr, nullptr, "ps_img", "ps_5_0", 0, 0, &pib, &err))) {
         LOGE("UI shader compile failed: %s", err ? (const char*)err->GetBufferPointer() : "?");
         return false;
     }
     g_dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &g_vs);
     g_dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &g_ps);
+    g_dev->CreatePixelShader(pib->GetBufferPointer(), pib->GetBufferSize(), nullptr, &g_ps_img);
+    pib->Release();
     const D3D11_INPUT_ELEMENT_DESC il[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
@@ -265,7 +284,9 @@ bool init_d3d() {
     rs.FillMode = D3D11_FILL_SOLID;
     rs.CullMode = D3D11_CULL_NONE;
     g_dev->CreateRasterizerState(&rs, &g_raster);
-    return build_font();
+    if (!build_font()) return false;
+    if (!gpu::render::init(g_dev, g_ctx)) LOGE("Renderer initialisation failed; the game image will not be drawn");
+    return true;
 }
 
 void resize(int w, int h) {
@@ -274,14 +295,47 @@ void resize(int w, int h) {
     g_height = h;
     if (g_rtv) g_rtv->Release();
     g_rtv = nullptr;
-    g_swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH);
+    {
+        std::lock_guard lk(gpu::render::device_lock());
+        g_swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, kSwapFlags);
+    }
     create_rtv();
 }
 
+bool have_game_image() {
+    uint32_t w, h;
+    std::lock_guard lk(gpu::render::device_lock());
+    return gpu::render::frontbuffer(&w, &h) != nullptr;
+}
+
 void flush_draw() {
+    std::lock_guard lk(gpu::render::device_lock());
+    // the game's front buffer, fitted to the window according to the aspect setting
+    uint32_t fw = 0, fh = 0;
+    ID3D11ShaderResourceView* img = gpu::render::frontbuffer(&fw, &fh);
+    size_t image_verts = 0;
+    if (img && fw && fh) {
+        const cfg::Settings& st = cfg::get();
+        float ar = float(fw) / float(fh);
+        if (st.aspect == cfg::Aspect::Wide16x9) ar = 16.0f / 9.0f;
+        if (st.aspect == cfg::Aspect::Standard4x3) ar = 4.0f / 3.0f;
+        float w = float(g_width), h = float(g_height);
+        if (st.aspect != cfg::Aspect::Stretch) {
+            if (w / h > ar) w = h * ar;
+            else h = w / ar;
+        }
+        const float x = (float(g_width) - w) / 2, y = (float(g_height) - h) / 2;
+        const uint32_t white = rgba(255, 255, 255);
+        const Vertex q[6] = {{x, y, 0, 0, white},     {x + w, y, 1, 0, white},     {x, y + h, 0, 1, white},
+                             {x + w, y, 1, 0, white}, {x + w, y + h, 1, 1, white}, {x, y + h, 0, 1, white}};
+        g_verts.insert(g_verts.begin(), q, q + 6);
+        g_ui_start += 6;
+        image_verts = 6;
+    }
     const float clear[4] = {0.02f, 0.03f, 0.05f, 1.0f};
+    const float black[4] = {0, 0, 0, 1};
     g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
-    g_ctx->ClearRenderTargetView(g_rtv, clear);
+    g_ctx->ClearRenderTargetView(g_rtv, img ? black : clear);
     D3D11_VIEWPORT vp = {0, 0, float(g_width), float(g_height), 0, 1};
     g_ctx->RSSetViewports(1, &vp);
     D3D11_MAPPED_SUBRESOURCE m;
@@ -292,6 +346,10 @@ void flush_draw() {
         g_ctx->Unmap(g_vb, 0);
     }
     const UINT stride = sizeof(Vertex), offset = 0;
+    g_ctx->GSSetShader(nullptr, nullptr, 0);
+    g_ctx->OMSetDepthStencilState(nullptr, 0);
+    const D3D11_RECT full = {0, 0, g_width, g_height};
+    g_ctx->RSSetScissorRects(1, &full);
     g_ctx->IASetInputLayout(g_layout);
     g_ctx->IASetVertexBuffers(0, 1, &g_vb, &stride, &offset);
     g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -305,9 +363,25 @@ void flush_draw() {
     g_ctx->OMSetBlendState(g_blend, bf, 0xFFFFFFFF);
     g_ctx->RSSetState(g_raster);
     const size_t split = std::min(g_ui_start, g_verts.size());
-    // pass 1: game image with the brightness setting, pass 2: UI at neutral brightness
+    if (image_verts) {
+        if (SUCCEEDED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            float c[4] = {1.0f / g_width, 1.0f / g_height, cfg::get().brightness, 0};
+            memcpy(m.pData, c, 16);
+            g_ctx->Unmap(g_cb, 0);
+        }
+        g_ctx->PSSetShader(g_ps_img, nullptr, 0);
+        g_ctx->PSSetShaderResources(1, 1, &img);
+        const float bf0[4] = {};
+        g_ctx->OMSetBlendState(nullptr, bf0, 0xFFFFFFFF);
+        g_ctx->Draw(UINT(image_verts), 0);
+        g_ctx->PSSetShader(g_ps, nullptr, 0);
+        ID3D11ShaderResourceView* none = nullptr;
+        g_ctx->PSSetShaderResources(1, 1, &none);
+        g_ctx->OMSetBlendState(g_blend, bf0, 0xFFFFFFFF);
+    }
+    // pass 1: status screen with the brightness setting, pass 2: UI at neutral brightness
     for (int pass = 0; pass < 2; pass++) {
-        const size_t first = pass ? split : 0, count = pass ? g_verts.size() - split : split;
+        const size_t first = pass ? split : image_verts, count = pass ? g_verts.size() - split : split - image_verts;
         if (!count) continue;
         if (SUCCEEDED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
             float c[4] = {1.0f / g_width, 1.0f / g_height, pass ? 1.0f : cfg::get().brightness, 0};
@@ -645,7 +719,12 @@ void draw_overlay() {
             snprintf(buf, sizeof(buf), "GPU: %llu packets, %llu draw calls, %llu swaps, %llu vblanks", st.packets, st.draws, st.swaps, st.vblanks);
             text(g_panel_x + 40, g_y, buf, rgba(160, 170, 185));
             g_y += 30;
-            text(g_panel_x + 40, g_y, "Renderer status: Xenos draw/shader translation is not implemented yet.", rgba(255, 190, 90));
+            {
+                const gpu::render::Stats rs = gpu::render::stats();
+                snprintf(buf, sizeof(buf), "Renderer: Direct3D 11, %llu shaders translated (%llu failed), %llu resolves",
+                         rs.shaders, rs.shader_failures, rs.resolves);
+                text(g_panel_x + 40, g_y, buf, rgba(160, 170, 185));
+            }
             g_y += 30;
             text(g_panel_x + 40, g_y, "Audio status: XMA streams are silent; software-mixed audio plays.", rgba(255, 190, 90));
             g_y += 40;
@@ -684,7 +763,7 @@ void draw_status_screen() {
     char buf[200];
     snprintf(buf, sizeof(buf), "frames submitted %llu   draw calls %llu   command packets %llu", st.swaps, st.draws, st.packets);
     text(cx - text_width(buf) / 2, float(g_height) * 0.36f + 90, buf, rgba(110, 120, 140));
-    const char* note = "Graphics output requires the Xenos renderer (not implemented yet).  Press F1 for settings.";
+    const char* note = "Waiting for the first frame from the game.  Press F1 for settings.";
     text(cx - text_width(note) / 2, float(g_height) * 0.36f + 124, note, rgba(255, 190, 90));
 }
 
@@ -760,9 +839,10 @@ void run() {
             DispatchMessageW(&msg);
         }
         if (!g_running) break;
+        if (g_frame_wait) WaitForSingleObjectEx(g_frame_wait, 100, TRUE);
         poll_input();
         cfg::Settings& s = cfg::get();
-        draw_status_screen();
+        if (!have_game_image()) draw_status_screen();
         g_ui_start = g_verts.size();
         if (g_overlay) draw_overlay();
         else if (g_dirty) {

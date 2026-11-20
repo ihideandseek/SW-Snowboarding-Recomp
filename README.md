@@ -18,22 +18,20 @@ disc images and extracted files out of git.
 | Kernel / XAM emulation | 271/271 imports implemented (threads, sync, files, memory, input, saves, video, audio) |
 | Window, D3D11 presenter, in-game settings overlay | Done |
 | Launcher (setup, settings, play) | Done |
-| GPU command processor (PM4 ring, indirect buffers, predicated tiling, scratch write-back, fences, CPU callbacks, XPS kicks, vblank) | Done (synchronisation only) |
-| **Xenos renderer (draw calls, shader microcode translation, textures, EDRAM resolves)** | **Not started.** Frames are not drawn yet; a status screen shows the game's frame and draw counters. |
+| GPU command processor (PM4 ring, indirect buffers, predicated tiling, scratch write-back, fences, CPU callbacks, XPS kicks, vblank) | Done |
+| Xenos renderer on Direct3D 11 (shader microcode → HLSL, vertex fetch, textures, EDRAM render targets, GPU resolves, front buffer) | **Working:** logo videos, title screen, menus and the in-engine 3D intro render at 60 fps. Missing: texture mip levels, 3D/array textures, point sprites, gamma-correct EDRAM formats. Gameplay not checked yet. |
 | **XMA audio decoding** | **Not started.** XMA contexts output silence; software-mixed audio is routed to XAudio2. |
 | Online / system link | Out of scope (offline stubs) |
 
 The game logic runs as recompiled native code. On boot the recompiled CRT and engine start 20 worker
 threads, Direct3D initialises the GPU ring buffer, the Bink and audio threads start, and the render loop
-submits frames at 60 Hz through the emulated command processor. Nothing is drawn yet: graphics output needs a
-Xenos-to-D3D12/Vulkan renderer, which is the largest piece of remaining work (see *Roadmap*).
+submits frames at 60 Hz through the emulated command processor, which hands draws to the Direct3D 11 renderer.
 
-**Current boot frontier.** The game plays the publisher logo video, then keeps running its front end at 60 Hz
-(about 40 draw calls per frame, with D3D's XPS worker threads servicing GPU callbacks). Pressing Start
-(`Enter`) loads the profile and save content (`DEFAULT.SAV`), plays the next video and moves on to a
-heavier scene of about 250 draw calls per frame. It runs without stalls or errors for as long as it has been
-tested (90 s). Without a renderer you cannot see which menu it is on, so further boot progress has to be
-checked through the log and the debug sampler.
+**Current boot frontier.** The publisher logo videos, the title screen ("Press the Start button"), the in-engine
+3D intro flyover and the rider and inventory menus all render at 60 fps. After Start, the game reports
+"Load failed. The storage device in use has been removed" for the existing save. Choosing *Continue without
+using savegames* (`Space`) leads into the menus. The save-device emulation is the next thing to fix, and
+gameplay itself has not been checked yet.
 
 ## Requirements
 
@@ -133,6 +131,12 @@ Linux Ghidra lane or any other PowerPC disassembler.
   `-Keys 13,32 -KeyAt 22` presses keys in the game window (here Enter, then Space) from 22 s on.
 - `python tools\recomp\disasm.py build\xex 0x82XXXXXX` prints a guest function listing;
   `0x82XXXXXX-0x82YYYYYY` lists an address range.
+- `SWSBR_CAPTURE=<frame>` writes every resolve and the render target after every draw of that frame as BMPs
+  to `build\cmake\bin\capture\` and logs each draw's state (shaders, targets, viewport, vertex data).
+  The frame number is in the periodic `Renderer: frame N` log line.
+- `SWSBR_DUMP_SHADERS=1` writes each translated shader's microcode and HLSL to `shader_cache\`.
+- `SWSBR_RLOG=1` logs every new texture, EDRAM target and resolve layout.
+- `SWSBR_CPU_RESOLVE=1` resolves through the CPU into guest memory instead of keeping resolves on the GPU.
 
 Hardware details the runtime reproduces, found during bring-up:
 
@@ -147,15 +151,38 @@ Hardware details the runtime reproduces, found during bring-up:
 - D3D's GPU→CPU callbacks rely on `SCRATCH_REG*` write-back to `SCRATCH_ADDR`, on `D1MODE_VBLANK_STATUS`
   (register `0x1951`) bit 0 in the vblank handler, and on the interrupt running as the CPU in the packet mask
   (`PCR+0x10C`).
+- D3D clears a render target by drawing a rectangle with the surface reconfigured as 4x MSAA (a 1280x720
+  surface is cleared as 640x360 pixels), and renders the scene at 2x MSAA. The renderer therefore keeps EDRAM
+  in sample space: each host render target holds one texel per sample, keyed by EDRAM base, pitch in samples
+  and format. Views of the same EDRAM with different MSAA modes share it, and resolves average the samples.
+- Pixel shader float constants always start at `c256` of the 512-entry constant file.
+- The texture fetch constant passed to `VdSwap` holds a CPU address (E0 view), not a GPU one.
+
+### Renderer
+
+`runtime/src/gpu/shader.cpp` translates Xenos microcode to HLSL (Shader Model 5). Shaders without loops,
+calls or jumps become straight-line code; the others are emitted as a control-flow state machine. Vertex
+fetches read a raw buffer holding the fetch-constant ranges for the draw, with the format decoded in the shader.
+`runtime/src/gpu/renderer.cpp` maps the register state onto Direct3D 11:
+
+- **Render targets:** EDRAM is emulated in sample space (see above).
+- **Resolves:** these run on the GPU into "resolve targets", host textures that stand for the guest memory
+  they cover. Later texture fetches of that memory and the front buffer sample them directly. Tiles resolved
+  to base pointers offset by whole macro tiles land in the target that already covers that memory.
+- **Textures:** other textures are untiled, endian-swapped and uploaded on the CPU. Their content is
+  re-validated by hash once per frame.
+
+Compiled shaders are cached in `build\cmake\bin\shader_cache\`. The microcode encoding, register layouts
+and tiling formulas follow the documentation in [Xenia](https://github.com/xenia-project/xenia)
+(BSD-3-Clause); the code here is a separate implementation.
 
 ## Roadmap
 
-1. **Renderer.** Translate the PM4 draw stream (`DRAW_INDX*`), Xenos shader microcode
-   (`EKshadersXenon.bin` plus inline shaders) to HLSL/SPIR-V, untile textures, and emulate EDRAM
-   resolves. Then the render-scale, MSAA and aspect settings take effect.
+1. **Renderer completion.** Texture mip levels and packed mips, 3D and array textures, point sprites,
+   gamma-correct EDRAM formats, depth bias. After that the render-scale and MSAA settings can take effect.
+   Save-device emulation ("storage device removed" after Start).
 2. **XMA decoding** for music and streamed sounds (`Data360_StreamedSounds*.forge`).
-3. Bink video playback of the intro movies (the game's own Bink decoder is recompiled; it needs the renderer).
-4. Function overrides for hot paths (memcpy/memset, critical sections) and frame pacing.
+3. Function overrides for hot paths (memcpy/memset, critical sections) and frame pacing.
 
 ## Layout
 

@@ -25,6 +25,8 @@ add_executable(swsbr WIN32
     src/kernel/kernel_audio.cpp
     src/kernel/xam.cpp
     src/gpu/command_processor.cpp
+    src/gpu/renderer.cpp
+    src/gpu/shader.cpp
     src/ui/ui.cpp
     src/debug.cpp
     src/swsbr.rc

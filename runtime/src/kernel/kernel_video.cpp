@@ -83,14 +83,19 @@ KFUNC(VdSetGraphicsInterruptCallback) { gpu::set_interrupt_callback(arg(ctx, 0),
 KFUNC(VdSwap) {
     // (buffer_ptr, fetch_ptr, unk2, unk3, frontbuffer_ptr, color_format_ptr, color_space_ptr, width_ptr? ...)
     // buffer_ptr points at 64 dwords the title reserved in the ring for the swap packet: fill with a NOP packet
+    // The packet carries a marker, the front buffer address and its texture fetch constant so the renderer
+    // presents the front buffer in command stream order (after the resolves that produced it).
     const uint32_t buf = arg(ctx, 0);
-    mem::w32(buf, (3u << 30) | ((63u - 1) << 16) | (0x10u << 8));
-    for (uint32_t i = 1; i < 64; i++) mem::w32(buf + i * 4, 0x80000000);  // type-2 filler
-    // texture fetch constant of the front buffer: dword 1 holds base address, dword 2 the size
     const uint32_t fetch = arg(ctx, 1);
+    const uint32_t front = arg(ctx, 4) ? mem::r32(arg(ctx, 4)) : 0;
+    mem::w32(buf, (3u << 30) | ((63u - 1) << 16) | (0x10u << 8));  // NOP with 63 payload dwords
+    for (uint32_t i = 1; i < 64; i++) mem::w32(buf + i * 4, 0);
+    mem::w32(buf + 4, gpu::kSwapMarker);
+    mem::w32(buf + 8, front);
+    for (uint32_t i = 0; i < 6; i++) mem::w32(buf + 12 + i * 4, fetch ? mem::r32(fetch + i * 4) : 0);
+    // texture fetch constant of the front buffer: dword 1 holds base address, dword 2 the size
     const uint32_t size_word = fetch ? mem::r32(fetch + 8) : 0;
     const uint32_t width = (size_word & 0x1FFF) + 1, height = ((size_word >> 13) & 0x1FFF) + 1;
-    const uint32_t front = arg(ctx, 4) ? mem::r32(arg(ctx, 4)) : 0;
     gpu::on_swap(front, width, height);
     ret(ctx, 0);
 }

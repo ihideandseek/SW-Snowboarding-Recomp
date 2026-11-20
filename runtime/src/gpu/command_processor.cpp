@@ -1,0 +1,409 @@
+// PM4 command processor. It consumes the ring buffer the title's Direct3D writes, keeps the register
+// file, executes synchronisation packets (memory writes, fences, waits, interrupts) and counts draws.
+// Draw execution / Xenos shader translation is not implemented yet: frames are not rendered.
+#include "gpu.h"
+#include "../kernel/kernel.h"
+
+#include <atomic>
+#include <timeapi.h>
+#include <mutex>
+#include <thread>
+
+namespace gpu {
+
+namespace {
+
+constexpr uint32_t kRegCount = 0x6000;
+constexpr uint32_t kMmioBase = 0x7FC80000;
+constexpr uint32_t REG_CP_RB_WPTR = 0x01C5;
+constexpr uint32_t REG_CP_RB_RPTR = 0x01C4;
+constexpr uint32_t REG_COHER_STATUS_HOST = 0x0A2F;
+constexpr uint32_t REG_RBBM_STATUS = 0x05D0;
+
+uint32_t g_regs[kRegCount];
+std::atomic<uint32_t> g_ring_phys{0}, g_ring_dwords{0}, g_rptr_writeback{0};
+uint32_t g_rptr = 0;
+std::atomic<uint32_t> g_irq_callback{0}, g_irq_data{0};
+std::mutex g_stats_lock;
+Stats g_stats;
+std::atomic<bool> g_running{false};
+PPCContext* g_irq_ctx = nullptr;
+std::mutex g_irq_lock;
+
+inline uint32_t phys(uint32_t a) { return mem::gpu_to_guest(a); }
+inline uint32_t ring_read(uint32_t index) { return mem::r32(phys(g_ring_phys + (index % g_ring_dwords) * 4)); }
+
+uint32_t gpu_swap(uint32_t v, uint32_t endian) {
+    switch (endian & 3) {
+        case 1: return ((v & 0x00FF00FF) << 8) | ((v >> 8) & 0x00FF00FF);  // 8in16
+        case 2: return _byteswap_ulong(v);                                   // 8in32
+        case 3: return (v << 16) | (v >> 16);                                // 16in32
+        default: return v;
+    }
+}
+
+// value is in GPU-native order; memory is little-endian from the GPU's point of view
+void gpu_store(uint32_t address, uint32_t value) {
+    const uint32_t endian = address & 3;
+    const uint32_t a = phys(address & ~3u);
+    const uint32_t v = gpu_swap(value, endian);
+    memcpy(mem::host(a), &v, 4);
+}
+uint32_t gpu_load(uint32_t address) {
+    uint32_t v;
+    memcpy(&v, mem::host(phys(address & ~3u)), 4);
+    return gpu_swap(v, address & 3);
+}
+
+void dispatch_interrupt(uint32_t source, uint32_t cpu) {
+    const uint32_t cb = g_irq_callback;
+    if (!cb) return;
+    std::lock_guard lk(g_irq_lock);
+    if (!g_irq_ctx) g_irq_ctx = kernel::create_host_context("gpu-interrupt");
+    PPCContext& ctx = *g_irq_ctx;
+    // the handler reads the current processor number from the PCR (r13 + 0x10C)
+    mem::w8(ctx.r[13].u32 + 0x10C, uint8_t(cpu));
+    ctx.r[3].u64 = source;
+    ctx.r[4].u64 = g_irq_data;
+    kernel::call_guest(ctx, cb);
+}
+
+constexpr uint32_t REG_SCRATCH_UMSK = 0x01DC;
+constexpr uint32_t REG_SCRATCH_ADDR = 0x01DD;
+constexpr uint32_t REG_SCRATCH_REG0 = 0x0578;
+
+void write_register(uint32_t index, uint32_t value) {
+    if (index >= kRegCount) return;
+    g_regs[index] = value;
+    // scratch registers are mirrored to memory when enabled in SCRATCH_UMSK; D3D uses this for
+    // CPU callbacks and fences that the command stream itself waits on
+    if (index >= REG_SCRATCH_REG0 && index < REG_SCRATCH_REG0 + 8) {
+        const uint32_t n = index - REG_SCRATCH_REG0;
+        if (g_regs[REG_SCRATCH_UMSK] & (1u << n)) mem::w32(phys(g_regs[REG_SCRATCH_ADDR] + n * 4), value);
+    } else if (index == REG_SCRATCH_ADDR || index == REG_SCRATCH_UMSK) {
+        LOGI("GPU scratch %s = %08X", index == REG_SCRATCH_ADDR ? "ADDR" : "UMSK", value);
+    }
+}
+
+bool compare(uint32_t func, uint32_t value, uint32_t ref) {
+    switch (func & 7) {
+        case 0: return false;
+        case 1: return value < ref;
+        case 2: return value <= ref;
+        case 3: return value == ref;
+        case 4: return value != ref;
+        case 5: return value >= ref;
+        case 6: return value > ref;
+        default: return true;
+    }
+}
+
+struct Reader {
+    // reads either from the ring (wrapping) or from an indirect buffer
+    uint32_t base;   // physical
+    uint32_t count;  // dwords
+    uint32_t pos;
+    bool ring;
+    uint32_t read() {
+        uint32_t v = ring ? ring_read(pos) : mem::r32(phys(base + pos * 4));
+        pos++;
+        return v;
+    }
+    bool done() const { return !ring && pos >= count; }
+};
+
+void execute(Reader& r, uint32_t end_pos, int depth);
+
+bool g_trace = GetEnvironmentVariableW(L"SWSBR_PM4", nullptr, 0) != 0;
+
+void execute_type3(Reader& r, uint32_t header, int depth) {
+    const uint32_t op = (header >> 8) & 0x7F;
+    const uint32_t count = ((header >> 16) & 0x3FFF) + 1;
+    const uint32_t start = r.pos;
+    if (g_trace && op != 0x22 && op != 0x36 && op != 0x2D && op != 0x10) {
+        Reader peek = r;
+        uint32_t d[6] = {};
+        for (uint32_t i = 0; i < std::min<uint32_t>(count, 6); i++) d[i] = peek.read();
+        LOGI("PM4 %s op %02X n %u: %08X %08X %08X %08X %08X %08X", r.ring ? "RB" : "IB", op, count, d[0], d[1], d[2], d[3], d[4], d[5]);
+    }
+    auto skip_rest = [&] { r.pos = start + count; };
+    switch (op) {
+        case 0x10:  // NOP
+        case 0x48:  // ME_INIT
+        case 0x26:  // WAIT_FOR_IDLE
+        case 0x3B:  // INVALIDATE_STATE
+        case 0x5E:  // CONTEXT_UPDATE
+        case 0x4A:  // SET_SHADER_BASES
+        case 0x27:  // IM_LOAD
+        case 0x2B:  // IM_LOAD_IMMEDIATE
+        case 0x2F:  // LOAD_ALU_CONSTANT
+        case 0x2E:  // LOAD_CONSTANT_CONTEXT
+        case 0x4B: case 0x50: case 0x51:  // bin control
+        case 0x23:  // VIZ_QUERY
+            skip_rest();
+            break;
+        case 0x22:  // DRAW_INDX
+        case 0x36:  // DRAW_INDX_2
+        case 0x34: case 0x35:
+        {
+            std::lock_guard lk(g_stats_lock);
+            g_stats.draws++;
+            skip_rest();
+            break;
+        }
+        case 0x2D: {  // SET_CONSTANT
+            const uint32_t offset_type = r.read();
+            uint32_t index = offset_type & 0x7FF;
+            const uint32_t type = (offset_type >> 16) & 0xFF;
+            static const uint32_t bases[] = {0x4000, 0x4800, 0x4900, 0x4908, 0x2000};
+            uint32_t base = type < 5 ? bases[type] : 0x2000;
+            if (type == 4) base = 0x2000;
+            for (uint32_t i = 1; i < count; i++) write_register(base + index++, r.read());
+            break;
+        }
+        case 0x55: {  // SET_CONSTANT2
+            const uint32_t offset_type = r.read();
+            uint32_t index = offset_type & 0xFFFF;
+            for (uint32_t i = 1; i < count; i++) write_register(index++, r.read());
+            break;
+        }
+        case 0x56: {  // SET_SHADER_CONSTANTS
+            const uint32_t offset_type = r.read();
+            uint32_t index = offset_type & 0xFFFF;
+            for (uint32_t i = 1; i < count; i++) write_register(index++, r.read());
+            break;
+        }
+        case 0x3F:    // INDIRECT_BUFFER
+        case 0x37: {  // INDIRECT_BUFFER_PFD
+            const uint32_t addr = r.read();
+            const uint32_t size = r.read() & 0xFFFFF;
+            if (depth < 4) {
+                Reader ib{addr & ~3u, size, 0, false};
+                execute(ib, size, depth + 1);
+            }
+            skip_rest();
+            break;
+        }
+        case 0x3C: {  // WAIT_REG_MEM
+            const uint32_t info = r.read(), poll = r.read(), ref = r.read(), mask = r.read(), wait = r.read();
+            (void)wait;
+            const uint64_t deadline = GetTickCount64() + 2000;
+            for (;;) {
+                uint32_t v;
+                if (info & 0x10) v = gpu_load(poll);
+                else {
+                    const uint32_t reg = poll & 0x7FFF;
+                    v = reg < kRegCount ? g_regs[reg] : 0;
+                    if (reg == REG_COHER_STATUS_HOST) v = 0;  // coherency flushes complete immediately
+                }
+                if (compare(info, v & mask, ref)) break;
+                if (GetTickCount64() > deadline || kernel::g_shutdown) {
+                    LOGW("PM4 WAIT_REG_MEM timed out (info %X addr %08X ref %X mask %X)", info, poll, ref, mask);
+                    break;
+                }
+                SwitchToThread();
+            }
+            skip_rest();
+            break;
+        }
+        case 0x52:    // WAIT_REG_EQ
+        case 0x53:    // WAIT_REG_GTE
+            skip_rest();
+            break;
+        case 0x21: {  // REG_RMW
+            const uint32_t info = r.read(), and_mask = r.read(), or_mask = r.read();
+            const uint32_t reg = info & 0x1FFF;
+            uint32_t v = reg < kRegCount ? g_regs[reg] : 0;
+            v &= (info & 0x80000000) ? (reg < kRegCount ? g_regs[and_mask & 0x1FFF] : 0) : and_mask;
+            v |= (info & 0x40000000) ? (reg < kRegCount ? g_regs[or_mask & 0x1FFF] : 0) : or_mask;
+            write_register(reg, v);
+            skip_rest();
+            break;
+        }
+        case 0x3E: {  // REG_TO_MEM
+            const uint32_t reg = r.read() & 0x7FFF, addr = r.read();
+            gpu_store(addr, reg < kRegCount ? g_regs[reg] : 0);
+            skip_rest();
+            break;
+        }
+        case 0x3D: {  // MEM_WRITE
+            uint32_t addr = r.read();
+            for (uint32_t i = 1; i < count; i++) {
+                gpu_store(addr, r.read());
+                addr = ((addr & ~3u) + 4) | (addr & 3);
+            }
+            break;
+        }
+        case 0x45: {  // COND_WRITE
+            const uint32_t info = r.read(), poll = r.read(), ref = r.read(), mask = r.read();
+            const uint32_t waddr = r.read(), wdata = r.read();
+            uint32_t v = (info & 0x10) ? gpu_load(poll) : ((poll & 0x7FFF) < kRegCount ? g_regs[poll & 0x7FFF] : 0);
+            if (compare(info, v & mask, ref)) {
+                if (info & 0x100) gpu_store(waddr, wdata);
+                else write_register(waddr & 0x7FFF, wdata);
+            }
+            skip_rest();
+            break;
+        }
+        case 0x46:  // EVENT_WRITE
+            skip_rest();
+            break;
+        case 0x58: {  // EVENT_WRITE_SHD
+            const uint32_t initiator = r.read(), addr = r.read(), value = r.read();
+            uint32_t data = value;
+            if (initiator & 0x80000000) {
+                std::lock_guard lk(g_stats_lock);
+                data = uint32_t(g_stats.swaps);
+            }
+            gpu_store(addr, data);
+            skip_rest();
+            break;
+        }
+        case 0x59: {  // EVENT_WRITE_EXT: screen extents for the tile resolve
+            const uint32_t initiator = r.read(), addr = r.read();
+            (void)initiator;
+            const uint16_t extents[] = {0, 0x1FFF, 0, 0x1FFF, 0, 0x1FFF};
+            for (int i = 0; i < 6; i++) mem::w16(phys(addr & ~3u) + i * 2, extents[i]);
+            skip_rest();
+            break;
+        }
+        case 0x5B:  // EVENT_WRITE_ZPD
+            skip_rest();
+            break;
+        case 0x54: {  // INTERRUPT
+            const uint32_t cpu_mask = r.read();
+            for (uint32_t cpu = 0; cpu < 6; cpu++)
+                if (cpu_mask & (1u << cpu)) dispatch_interrupt(1, cpu);
+            skip_rest();
+            break;
+        }
+        default:
+            skip_rest();
+            break;
+    }
+    std::lock_guard lk(g_stats_lock);
+    g_stats.packets++;
+}
+
+void execute(Reader& r, uint32_t end_pos, int depth) {
+    while (r.ring ? r.pos != end_pos : !r.done()) {
+        const uint32_t h = r.read();
+        switch (h >> 30) {
+            case 0: {  // type 0: register writes
+                const uint32_t base = h & 0x7FFF;
+                const uint32_t count = ((h >> 16) & 0x3FFF) + 1;
+                const bool one_reg = h & 0x8000;
+                for (uint32_t i = 0; i < count; i++) write_register(one_reg ? base : base + i, r.read());
+                break;
+            }
+            case 1: {  // type 1: two registers
+                const uint32_t a = r.read(), b = r.read();
+                write_register(h & 0x7FF, a);
+                write_register((h >> 11) & 0x7FF, b);
+                break;
+            }
+            case 2:  // type 2: filler
+                break;
+            case 3:
+                execute_type3(r, h, depth);
+                break;
+        }
+        if (r.ring) r.pos %= g_ring_dwords;
+    }
+}
+
+void command_thread() {
+    SetThreadDescription(GetCurrentThread(), L"GPU command processor");
+    while (g_running) {
+        const uint32_t dwords = g_ring_dwords;
+        if (!dwords) {
+            Sleep(1);
+            continue;
+        }
+        const uint32_t wptr = mem::r32(kMmioBase + REG_CP_RB_WPTR * 4) % dwords;
+        if (wptr == g_rptr) {
+            SwitchToThread();
+            continue;
+        }
+        Reader r{g_ring_phys, dwords, g_rptr, true};
+        execute(r, wptr, 0);
+        g_rptr = wptr;
+        g_regs[REG_CP_RB_RPTR] = g_rptr;
+        mem::w32(kMmioBase + REG_CP_RB_RPTR * 4, g_rptr);
+        if (const uint32_t wb = g_rptr_writeback) mem::w32(phys(wb), g_rptr);
+    }
+}
+
+void vblank_thread() {
+    SetThreadDescription(GetCurrentThread(), L"GPU vblank");
+    timeBeginPeriod(1);
+    LARGE_INTEGER freq, next, now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&next);
+    const int64_t period = freq.QuadPart / 60;
+    while (g_running) {
+        next.QuadPart += period;
+        for (;;) {
+            QueryPerformanceCounter(&now);
+            const int64_t left = next.QuadPart - now.QuadPart;
+            if (left <= 0) break;
+            if (left > freq.QuadPart / 500) Sleep(1);
+            else SwitchToThread();
+        }
+        {
+            std::lock_guard lk(g_stats_lock);
+            g_stats.vblanks++;
+        }
+        // D1MODE_VBLANK_VLINE_STATUS (0x1951): bit 0 = vblank occurred; the title's handler checks it
+        mem::w32(kMmioBase + 0x1951 * 4, 1);
+        dispatch_interrupt(0, 2);
+    }
+}
+
+}  // namespace
+
+void init() {
+    g_regs[REG_RBBM_STATUS] = 0;
+    g_running = true;
+    std::thread(command_thread).detach();
+    std::thread(vblank_thread).detach();
+}
+
+void shutdown() { g_running = false; }
+
+Stats stats() {
+    std::lock_guard lk(g_stats_lock);
+    Stats s = g_stats;
+    s.ring_initialized = g_ring_dwords != 0;
+    return s;
+}
+
+uint32_t reg(uint32_t index) { return index < kRegCount ? g_regs[index] : 0; }
+
+void on_swap(uint32_t frontbuffer, uint32_t width, uint32_t height) {
+    std::lock_guard lk(g_stats_lock);
+    g_stats.swaps++;
+    g_stats.last_frontbuffer = frontbuffer;
+    g_stats.last_swap_width = width;
+    g_stats.last_swap_height = height;
+}
+
+void set_interrupt_callback(uint32_t callback, uint32_t user_data) {
+    g_irq_callback = callback;
+    g_irq_data = user_data;
+    LOGI("GPU interrupt callback %08X (%08X)", callback, user_data);
+}
+
+void init_ring_buffer(uint32_t ring_phys, uint32_t size_log2) {
+    g_ring_phys = ring_phys & 0x1FFFFFFF;
+    g_ring_dwords = (1u << (size_log2 + 3)) / 4;
+    g_rptr = 0;
+    LOGI("GPU ring buffer at %08X, %u dwords", ring_phys, uint32_t(g_ring_dwords));
+}
+
+void enable_rptr_writeback(uint32_t addr, uint32_t block_log2) {
+    g_rptr_writeback = addr & 0x1FFFFFFF;
+    LOGI("GPU read pointer write-back at %08X (block %u)", addr, block_log2);
+}
+
+}  // namespace gpu

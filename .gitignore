@@ -2,3 +2,11 @@
 *.iso
 *.ISO
 Shaun White Snowboarding*/
+
+# Extracted game files and generated build output
+game/
+build/
+out/
+
+__pycache__/
+*.pyc

@@ -455,7 +455,11 @@ void execute_type3(Reader& r, uint32_t header, int depth) {
                                  (block[4] == kFinished && block[5] == kFinished);
                 memset(block, 0, 8 * sizeof(uint32_t));
                 if (end) {
-                    constexpr uint32_t kFakeSamples = 1000;
+                    // SWSBR_ZPD_SAMPLES overrides the count (for testing what the game does with the results)
+                    static const uint32_t kFakeSamples = [] {
+                        wchar_t b[16];
+                        return GetEnvironmentVariableW(L"SWSBR_ZPD_SAMPLES", b, 16) ? uint32_t(_wtoi(b)) : 1000u;
+                    }();
                     block[0] = kFakeSamples;  // ZPass_A
                     block[4] = kFakeSamples;  // Total_A
                 }

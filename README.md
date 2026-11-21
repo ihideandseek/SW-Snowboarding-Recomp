@@ -19,7 +19,7 @@ disc images and extracted files out of git.
 | Window, D3D11 presenter, in-game settings overlay | Done |
 | Launcher (setup, settings, play) | Done |
 | GPU command processor (PM4 ring, indirect buffers, predicated tiling, scratch write-back, fences, CPU callbacks, XPS kicks, vblank) | Done |
-| Xenos renderer on Direct3D 11 (shader microcode → HLSL, vertex fetch, textures, EDRAM render targets, GPU resolves, front buffer) | **Working:** menus and cutscenes render at 60 fps. Gameplay renders and plays at 30 fps, the game's own rate. Textures load their full mip chain, including packed mip tails. Missing: 3D/array textures, point sprites, gamma-correct EDRAM formats. Some translucent volumes near the start area show a salmon tint. |
+| Xenos renderer on Direct3D 11 (shader microcode → HLSL, vertex fetch, textures, EDRAM render targets, GPU resolves, front buffer) | **Working:** menus and cutscenes render at 60 fps. Gameplay renders and plays at 30 fps, the game's own rate. Textures load their full mip chain, including packed mip tails. Missing: 3D/array textures, point sprites, gamma-correct EDRAM formats. The orange translucent walls near the start (VS `DD78812E8ACD8610` / PS `AC52CC356C44687F`) are the opening tutorial's area markers and match the console. |
 | **XMA audio decoding** | **Not started.** XMA contexts output silence; software-mixed audio is routed to XAudio2. |
 | Online / system link | Out of scope (offline stubs) |
 
@@ -134,6 +134,11 @@ Linux Ghidra lane or any other PowerPC disassembler.
   The frame number is in the periodic `Renderer: frame N` log line.
 - `SWSBR_DUMP_SHADERS=1` writes each translated shader's microcode and HLSL to `shader_cache\`.
 - `SWSBR_RLOG=1` logs every new texture, EDRAM target and resolve layout.
+- `SWSBR_DEBUG_PS=<hash>:<n>` replaces one pixel shader (hex hash from `CAP draw` lines) with one that outputs
+  interpolant n as an opaque colour, to see what the vertex shader passes on.
+- `SWSBR_ZPD_SAMPLES=<n>` sets the sample count reported for occlusion queries (default 1000).
+- Frame captures also log each vertex stream's first words in hex, the pixel shader's c0/c1, every texture
+  fetch constant the pixel shader uses, and write each texture's raw base level to `capture/tex_*.bin`.
 - `SWSBR_NO_MIPS=1` uploads only the base level of each texture, to compare against mipmapped rendering.
 - `SWSBR_CPU_RESOLVE=1` resolves through the CPU into guest memory instead of keeping resolves on the GPU.
 - `SWSBR_XTRACE=1` logs XAM content/device/notification calls and file operations on save content (with a
@@ -184,6 +189,9 @@ Hardware details the runtime reproduces, found during bring-up:
 - PM4 `0x59` is `EVENT_WRITE_CFL` and `0x5A` is `EVENT_WRITE_EXT`. D3D's predicated tiling reads the extents
   written by `EVENT_WRITE_EXT` (x/y in 8-pixel units, z 0..1) in a GPU interrupt callback and patches each draw's
   bin mask for the following tiles. Without extents, draws stay in the first tile only.
+- The orange walls near the start are the opening tutorial's area markers (confirmed against the console), not
+  a decoding error: their texture is a solid orange DXT1 (endpoints `B160`/`A940`, the HUD's orange), vertex colour is white with alpha 0 at the top and 0.75 at
+  the ground, and the blend is ordinary source-alpha. Occlusion results don't affect them.
 - Texture mip levels: level 0 is at the fetch's base address, levels 1+ at its mip address. Each mip level's
   pitch and height come from the base size rounded up to a power of two (then shifted), aligned to 32x32-block
   tiles. With packed mips, every level whose shorter side is 16 texels or less shares one tile-aligned tail;
@@ -212,7 +220,7 @@ and tiling formulas follow the documentation in [Xenia](https://github.com/xenia
 
 ## Roadmap
 
-1. **Renderer completion.** 3D and array textures, point sprites, the salmon tint on translucent volumes,
+1. **Renderer completion.** 3D and array textures, point sprites,
    gamma-correct EDRAM formats, depth bias. After that the render-scale and MSAA settings can take effect.
 2. **XMA decoding** for music and streamed sounds (`Data360_StreamedSounds*.forge`).
 3. Function overrides for hot paths (memcpy/memset, critical sections) and frame pacing.

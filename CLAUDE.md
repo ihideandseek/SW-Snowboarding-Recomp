@@ -21,17 +21,19 @@ architecture, hardware findings and debugging aids. Read only the parts you need
 - Read `swsbr.log` with a shared-read FileStream (the game keeps it open). It logs `Renderer: frame N` and
   `Renderer time` every 4 s.
 - Frame capture: create `build\cmake\bin\capture.now` while the game runs. The next frame's resolves and
-  per-draw render targets go to `capture\*.bmp`, and the log gets `CAP draw` lines with pipeline stats.
+  per-draw render targets go to `capture\*.bmp`, and the log gets `CAP draw` lines with pipeline stats,
+  vertex words in hex, texture fetch constants and raw texture dumps (`capture/tex_*.bin`).
 - Other aids: `SWSBR_RLOG`, `SWSBR_XTRACE`, `SWSBR_BINLOG=<s>`, `SWSBR_DUMP_SHADERS`, `SWSBR_SAMPLE`
-  (thread stacks), `SWSBR_CPU_RESOLVE`, `SWSBR_NO_MIPS`. Crashes log a resolved host stack of `sub_XXXXXXXX` names, and
+  (thread stacks), `SWSBR_CPU_RESOLVE`, `SWSBR_NO_MIPS`, `SWSBR_DEBUG_PS`, `SWSBR_ZPD_SAMPLES`. Crashes log a resolved host stack of `sub_XXXXXXXX` names, and
   `python tools/recomp/disasm.py build/xex 0xADDR` disassembles one of those functions.
 
 ## Status (end of last session)
 - Playable: menus and cutscenes at 60 fps, gameplay at 30 fps (the game's own rate), saves load and write.
 - Texture mips (with packed tails) are done; `SWSBR_NO_MIPS=1` turns them off for comparison.
-- Next steps: a salmon tint on translucent volumes near the start area
-  (alpha-blended draws with VS DD78812E8ACD8610 and PS AC52CC356C44687F), 3D/array textures, point sprites,
-  XMA audio decoding.
+- The orange/salmon walls near the start area (VS DD78812E8ACD8610, PS AC52CC356C44687F) are the opening
+  tutorial's area markers: game data (solid orange texture, white vertex colour with an alpha gradient), confirmed
+  by the user against the console. Not a bug; README has details.
+- Next steps: 3D/array textures, point sprites, XMA audio decoding.
 - Reference for Xenos behaviour: the Xenia source (BSD-3). Fetch raw files from
   raw.githubusercontent.com/xenia-project/xenia/master/src/xenia/gpu/... with curl instead of reading the
   whole tree.

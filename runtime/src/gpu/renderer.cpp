@@ -853,6 +853,35 @@ D3D11_BLEND_OP blend_op(uint32_t o) {
     }
 }
 
+// Debug: SWSBR_DEBUG_PS=<hex hash>:<n> replaces that pixel shader with one that writes interpolant n as an opaque
+// colour, to check what the vertex shader passes on.
+ID3D11PixelShader* debug_ps_override(Shader* psh) {
+    static uint64_t hash = 0;
+    static ID3D11PixelShader* ps = nullptr;
+    static bool init = false;
+    if (!init) {
+        init = true;
+        char buf[64];
+        if (GetEnvironmentVariableA("SWSBR_DEBUG_PS", buf, sizeof(buf))) {
+            unsigned n = 0;
+            hash = strtoull(buf, nullptr, 16);
+            if (const char* c = strchr(buf, ':')) n = std::min(atoi(c + 1), 15);
+            char src[512];
+            snprintf(src, sizeof(src),
+                     "struct XePSIn { float4 pos : SV_Position; float4 t[16] : TEXCOORD0; bool face : SV_IsFrontFace; };\n"
+                     "float4 main(XePSIn i) : SV_Target0 { return float4(i.t[%u].rgb, 1.0); }\n", n);
+            ID3DBlob *blob = nullptr, *err = nullptr;
+            if (SUCCEEDED(D3DCompile(src, strlen(src), "debug_ps", nullptr, nullptr, "main", "ps_5_0", 0, 0, &blob, &err))) {
+                g_dev->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &ps);
+                blob->Release();
+                LOGI("Debug: pixel shader %016llX shows interpolant %u", hash, n);
+            }
+            if (err) err->Release();
+        }
+    }
+    return (ps && psh->hash == hash) ? ps : psh->ps;
+}
+
 ID3D11BlendState* get_blend(const uint32_t* regs, uint32_t rt_mask) {
     static const uint32_t ctl_regs[4] = {RB_BLENDCONTROL0, RB_BLENDCONTROL1, 0x220A, 0x220B};
     const uint32_t write_mask = regs[RB_COLOR_MASK];
@@ -2039,6 +2068,34 @@ void draw(const uint32_t* regs, uint32_t prim, uint32_t count, const IndexInfo& 
                  "%g %g %g",
                  slot, f.type, f.address, f.size, f.endian, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9],
                  v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20]);
+            uint32_t x[18];
+            for (int k = 0; k < 18; k++) memcpy(&x[k], &v[k], 4);
+            LOGI("CAP   vf%u hex: %08X %08X %08X %08X %08X %08X %08X %08X %08X | %08X %08X %08X %08X %08X %08X %08X "
+                 "%08X %08X",
+                 slot, x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15],
+                 x[16], x[17]);
+        }
+        if (psh) {
+            const float* pc = reinterpret_cast<const float*>(regs + SHADER_CONSTANT_000_X) + 256 * 4;
+            LOGI("CAP   ps c0 %g %g %g %g c1 %g %g %g %g", pc[0], pc[1], pc[2], pc[3], pc[4], pc[5], pc[6], pc[7]);
+            for (uint32_t slot = 0; slot < 32; slot++) {
+                if (!(psh->info.tex_used & (1u << slot))) continue;
+                const uint32_t* d = regs + SHADER_CONSTANT_FETCH_00_0 + slot * 6;
+                const TextureFetch t = decode_texture_fetch(d);
+                LOGI("CAP   tf%u %08X %08X %08X %08X %08X %08X: %08X %ux%u fmt %u tiled %u endian %u swz %03X sign %u%u%u%u "
+                     "mips %08X %u-%u packed %u",
+                     slot, d[0], d[1], d[2], d[3], d[4], d[5], t.base_address, t.width, t.height, uint32_t(t.format),
+                     t.tiled, uint32_t(t.endian), t.swizzle, t.sign[0], t.sign[1], t.sign[2], t.sign[3], t.mip_address,
+                     t.mip_min_level, t.mip_max_level, t.packed_mips);
+                // raw guest bytes of the base level, for offline decoding
+                const Layout l = texture_layout(t);
+                char name[128];
+                snprintf(name, sizeof(name), "tex_%08X_f%u_%ux%u_p%u_e%u_t%u.bin", t.base_address, uint32_t(t.format),
+                         t.width, t.height, l.pitch_blocks, uint32_t(t.endian), uint32_t(t.tiled));
+                const auto path = g_cache_dir.parent_path() / "capture" / name;
+                if (l.slice_bytes <= (4u << 20) && !std::filesystem::exists(path))
+                    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(gmem(t.base_address)), l.slice_bytes);
+            }
         }
         const float* c = reinterpret_cast<const float*>(regs + SHADER_CONSTANT_000_X);
         LOGI("CAP   c0 %g %g %g %g c1 %g %g %g %g c2 %g %g %g %g c3 %g %g %g %g", c[0], c[1], c[2], c[3], c[4], c[5],
@@ -2069,7 +2126,7 @@ void draw(const uint32_t* regs, uint32_t prim, uint32_t count, const IndexInfo& 
     g_ctx->IASetPrimitiveTopology(topo);
     g_ctx->VSSetShader(vs->vs, nullptr, 0);
     g_ctx->GSSetShader(use_gs ? g_rect_gs : nullptr, nullptr, 0);
-    g_ctx->PSSetShader(stages[1] ? psh->ps : nullptr, nullptr, 0);
+    g_ctx->PSSetShader(stages[1] ? debug_ps_override(psh) : nullptr, nullptr, 0);
     ID3D11Buffer* cbs0[2] = {g_cb_float[0], g_cb_sys[0]};
     ID3D11Buffer* cbs1[2] = {g_cb_float[1], g_cb_sys[1]};
     g_ctx->VSSetConstantBuffers(0, 2, cbs0);

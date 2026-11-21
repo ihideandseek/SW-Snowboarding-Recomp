@@ -23,6 +23,10 @@ static void fatal(const std::string& msg) {
     MessageBoxA(nullptr, msg.c_str(), "Shaun White Snowboarding (PC Recomp)", MB_ICONERROR);
 }
 
+namespace dbg {
+std::string crash_stack(const CONTEXT* ctx);
+}
+
 static LONG WINAPI crash_handler(EXCEPTION_POINTERS* ep) {
     const auto* rec = ep->ExceptionRecord;
     uintptr_t guest = 0;
@@ -30,8 +34,8 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS* ep) {
         const uintptr_t a = rec->ExceptionInformation[1];
         if (a >= uintptr_t(mem::g_base) && a < uintptr_t(mem::g_base) + 0x100000000ull) guest = a - uintptr_t(mem::g_base);
     }
-    LOGE("Unhandled exception %08lX at %p (guest address %08llX)", rec->ExceptionCode, rec->ExceptionAddress,
-         (unsigned long long)guest);
+    LOGE("Unhandled exception %08lX at %p (guest address %08llX), host stack:%s", rec->ExceptionCode,
+         rec->ExceptionAddress, (unsigned long long)guest, dbg::crash_stack(ep->ContextRecord).c_str());
     return EXCEPTION_CONTINUE_SEARCH;
 }
 

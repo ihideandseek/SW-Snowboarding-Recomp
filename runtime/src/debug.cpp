@@ -89,10 +89,32 @@ std::string stack_of(HANDLE th) {
     }
     return out;
 }
+std::once_flag g_map_once;
 }  // namespace
 
+// Host call stack of a crash, resolved to recompiled function names (sub_XXXXXXXX = guest address).
+std::string crash_stack(const CONTEXT* ctx_in) {
+    std::call_once(g_map_once, load_map);
+    CONTEXT c = *ctx_in;
+    std::string out;
+    for (int i = 0; i < 16 && c.Rip; i++) {
+        out += "\n    " + resolve(c.Rip);
+        DWORD64 image_base = 0;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &image_base, nullptr);
+        if (!fn) {
+            c.Rip = *reinterpret_cast<DWORD64*>(c.Rsp);
+            c.Rsp += 8;
+            continue;
+        }
+        void* handler_data = nullptr;
+        DWORD64 frame = 0;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, c.Rip, fn, &c, &handler_data, &frame, nullptr);
+    }
+    return out;
+}
+
 void sampler_thread(std::vector<std::pair<uint32_t, HANDLE>> (*threads)()) {
-    load_map();
+    std::call_once(g_map_once, load_map);
     for (;;) {
         Sleep(4000);
         wchar_t peek[512];

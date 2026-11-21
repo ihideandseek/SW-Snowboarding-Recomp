@@ -32,7 +32,7 @@ namespace {
 
 using namespace gpu::xe;
 
-constexpr uint32_t kTranslatorVersion = 2;
+constexpr uint32_t kTranslatorVersion = 2;  // bump when shader.cpp output changes
 constexpr uint32_t kRtHeight = 2048;
 
 ID3D11Device* g_dev = nullptr;
@@ -181,6 +181,7 @@ struct Shader {
     ID3D11PixelShader* ps = nullptr;
     bool failed = false;
     uint64_t hash = 0;
+    std::vector<char> code;  // DXBC, kept for debug stream output
 };
 std::unordered_map<uint64_t, Shader*> g_shaders;
 Shader* g_cur_vs = nullptr;
@@ -210,6 +211,7 @@ bool compile(Shader& s, bool pixel) {
         blob->Release();
         std::ofstream(bin, std::ios::binary).write(code.data(), code.size());
     }
+    s.code = code;
     HRESULT hr = pixel ? g_dev->CreatePixelShader(code.data(), code.size(), nullptr, &s.ps)
                        : g_dev->CreateVertexShader(code.data(), code.size(), nullptr, &s.vs);
     return SUCCEEDED(hr);
@@ -958,10 +960,12 @@ uint32_t format_class(TextureFormat f) {
 }
 
 // Most recently written target with this layout that covers `addr` (at a whole macro-tile offset).
-ResolveTarget* find_resolve_target(uint32_t addr, uint32_t pitch, uint32_t fclass, int32_t* dx, int32_t* dy) {
+ResolveTarget* find_resolve_target(uint32_t addr, uint32_t pitch, uint32_t fclass, int32_t* dx, int32_t* dy,
+                                   bool allow_beyond = false) {
     ResolveTarget* best = nullptr;
     for (ResolveTarget* t : g_resolve_targets) {
-        if (t->pitch != pitch || t->fmt_class != fclass || addr < t->base || addr >= t->end) continue;
+        const uint32_t limit = allow_beyond ? t->base + pitch * 4096 * t->bpp : t->end;
+        if (t->pitch != pitch || t->fmt_class != fclass || addr < t->base || addr >= limit) continue;
         const uint32_t tile_bytes = 32 * 32 * t->bpp;
         const uint32_t delta = addr - t->base;
         if (delta % tile_bytes) continue;
@@ -979,6 +983,33 @@ void destroy_resolve_target(ResolveTarget* t) {
     release(t->rtv);
     release(t->tex);
     delete t;
+}
+
+// Enlarges a resolve target to at least `height` rows, keeping its contents (tiled resolves fill a texture
+// one tile at a time, and the first tile's copy does not say how tall the whole texture is).
+void grow_resolve_target(ResolveTarget* t, uint32_t height) {
+    if (height <= t->height || height > 8192) return;
+    D3D11_TEXTURE2D_DESC td;
+    t->tex->GetDesc(&td);
+    td.Height = height;
+    ID3D11Texture2D* tex = nullptr;
+    if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &tex))) return;
+    ID3D11RenderTargetView* rtv = nullptr;
+    ID3D11ShaderResourceView* srv = nullptr;
+    g_dev->CreateRenderTargetView(tex, nullptr, &rtv);
+    g_dev->CreateShaderResourceView(tex, nullptr, &srv);
+    const float z[4] = {};
+    g_ctx->ClearRenderTargetView(rtv, z);
+    const D3D11_BOX box = {0, 0, 0, t->width, t->height, 1};
+    g_ctx->CopySubresourceRegion(tex, 0, 0, 0, 0, t->tex, 0, &box);
+    release(t->srv);
+    release(t->rtv);
+    release(t->tex);
+    t->tex = tex;
+    t->rtv = rtv;
+    t->srv = srv;
+    t->height = height;
+    t->end = std::max(t->end, t->base + t->pitch * align_up(height, 32) * t->bpp);
 }
 
 ResolveTarget* create_resolve_target(uint32_t base, uint32_t pitch, uint32_t width, uint32_t height, uint32_t fclass,
@@ -1027,9 +1058,15 @@ ResolveTarget* create_resolve_target(uint32_t base, uint32_t pitch, uint32_t wid
 ID3D11ShaderResourceView* resolved_texture(const TextureFetch& t, uint32_t pitch_blocks, Texture& cache) {
     int32_t dx, dy;
     ResolveTarget* rt = find_resolve_target(t.base_address, pitch_blocks, format_class(t.format), &dx, &dy);
+    if (g_verbose && log_once(0x6600000000000000ull ^ (uint64_t(t.base_address) << 16) ^ (uint64_t(t.width) << 4) ^ t.height ^
+                              (rt ? uint64_t(rt->height) << 40 : 1)))
+        LOGI("Texture %08X %ux%u fmt %u: resolve target %s %ux%u at +%d,+%d", t.base_address, t.width, t.height,
+             uint32_t(t.format), rt ? "found" : "none", rt ? rt->width : 0, rt ? rt->height : 0, rt ? dx : 0, rt ? dy : 0);
     if (!rt || dx || dy) return nullptr;
     if (t.width == rt->width && t.height == rt->height) return rt->srv;
-    if (t.width > rt->width || t.height > rt->height) return nullptr;
+    if (t.width > rt->width) return nullptr;
+    if (t.height > rt->height) grow_resolve_target(rt, t.height);
+    if (t.width == rt->width && t.height == rt->height) return rt->srv;
     // sub-rectangle: keep a copy of the exact size, refreshed when the target changes
     if (!cache.res || cache.width != t.width || cache.height != t.height || cache.content_hash != rt->generation) {
         D3D11_TEXTURE2D_DESC td;
@@ -1319,9 +1356,11 @@ void resolve(const uint32_t* regs) {
         int mode = 0;
         TextureFormat tf = dest_fmt;
         if (depth) {
+            // D3D resolves depth with a k_8_8_8_8 destination but samples it as k_24_8(_FLOAT): keep float depth,
+            // tagged with the depth format, so depth texture fetches find it
             const bool f24 = (regs[RB_DEPTH_INFO] >> 16) & 1;
-            if (format_class(dest_fmt) == uint32_t(TextureFormat::k8_8_8_8)) mode = f24 ? 3 : 2;
-            else mode = 1, tf = f24 ? TextureFormat::k24_8_FLOAT : TextureFormat::k24_8;
+            mode = 1;
+            tf = f24 ? TextureFormat::k24_8_FLOAT : TextureFormat::k24_8;
         }
         uint32_t bpp;
         const DXGI_FORMAT hf = resolve_host_format(tf, &bpp);
@@ -1330,11 +1369,17 @@ void resolve(const uint32_t* regs) {
             const uint32_t fclass = format_class(tf);
             int32_t dx = 0, dy = 0;
             ResolveTarget* t = find_resolve_target(dest_base, pitch_aligned, fclass, &dx, &dy);
+            if (t && dy + y1 > int32_t(t->height)) grow_resolve_target(t, uint32_t(dy + y1));
+            const bool created = !t;
             if (!t) {
                 uint32_t h = (dest_pitch_reg >> 16) & 0x3FFF;
                 if (!h) h = uint32_t(y1);
                 t = create_resolve_target(dest_base, pitch_aligned, dest_pitch, h, fclass, hf, bpp);
             }
+            if (g_verbose && t && log_once(0x7700000000000000ull ^ (uint64_t(dest_base) << 20) ^ (uint64_t(t->base) << 1) ^ uint64_t(dy) ^ (uint64_t(created) << 63)))
+                LOGI("GPU resolve %08X rect %d,%d-%d,%d -> target %08X %ux%u at +%d,+%d%s (dest height reg %u)", dest_base,
+                     x0, y0, x1, y1, t->base, t->width, t->height, dx, dy, created ? " (new)" : "",
+                     (dest_pitch_reg >> 16) & 0x3FFF);
             if (t) {
                 BlitConstants c = {};
                 c.src_origin[0] = sx0, c.src_origin[1] = sy0;
@@ -1796,7 +1841,8 @@ void draw(const uint32_t* regs, uint32_t prim, uint32_t count, const IndexInfo& 
     sys[0].ndc_offset[1] = 1.0f - 2.0f * (oy + addy) * fys / H;
     sys[0].ndc_offset[2] = oz;
     sys[0].base_index = int32_t(regs[VGT_INDX_OFFSET]);
-    sys[0].vte_flags = ((vte >> 10) & 1) | (((vte >> 8) & 1) ? 0 : 2) | (((vte >> 9) & 1) ? 0 : 4);
+    // PA_CL_VTE_CNTL: vtx_xy_fmt / vtx_z_fmt = 1 means the shader returned XY/W and Z/W; vtx_w0_fmt = 1 means W, not 1/W
+    sys[0].vte_flags = ((vte >> 10) & 1) | (((vte >> 8) & 1) ? 2 : 0) | (((vte >> 9) & 1) ? 4 : 0);
     const uint32_t prog = regs[SQ_PROGRAM_CNTL];
     sys[0].param_gen = ((prog >> 18) & 1) ? int32_t((regs[SQ_CONTEXT_MISC] >> 8) & 0xFF) : -1;
     const uint32_t colorctl = regs[RB_COLORCONTROL];
@@ -1877,6 +1923,14 @@ void draw(const uint32_t* regs, uint32_t prim, uint32_t count, const IndexInfo& 
         const float* c = reinterpret_cast<const float*>(regs + SHADER_CONSTANT_000_X);
         LOGI("CAP   c0 %g %g %g %g c1 %g %g %g %g c2 %g %g %g %g c3 %g %g %g %g", c[0], c[1], c[2], c[3], c[4], c[5],
              c[6], c[7], c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]);
+        if (ii.indexed && !g_indices.empty())
+            LOGI("CAP   indices (%s, endian %u, base %08X): %u %u %u %u %u %u, max %u; INDX_OFFSET %d MIN %u MAX %u",
+                 ii.is32 ? "32" : "16", ii.endian, ii.base, g_indices[0], g_indices[1 % g_indices.size()],
+                 g_indices[2 % g_indices.size()], g_indices[3 % g_indices.size()], g_indices[4 % g_indices.size()],
+                 g_indices[5 % g_indices.size()], *std::max_element(g_indices.begin(), g_indices.end()),
+                 int32_t(regs[VGT_INDX_OFFSET]), regs[VGT_MIN_VTX_INDX], regs[VGT_MAX_VTX_INDX]);
+        LOGI("CAP   c10 %g %g %g %g c254 %g %g %g %g c255 %g %g %g %g", c[40], c[41], c[42], c[43], c[1016], c[1017],
+             c[1018], c[1019], c[1020], c[1021], c[1022], c[1023]);
     }
     // ---- state ----
     g_ctx->OMSetRenderTargets(4, rtvs, dsv);
@@ -1905,6 +1959,12 @@ void draw(const uint32_t* regs, uint32_t prim, uint32_t count, const IndexInfo& 
     g_ctx->PSSetShaderResources(0, 33, srvs[1]);
     g_ctx->VSSetSamplers(0, 16, samplers[0]);
     g_ctx->PSSetSamplers(0, 16, samplers[1]);
+    const bool capture_stats = g_capture_frame && g_frame == g_capture_frame;
+    ID3D11Query* stats_query = nullptr;
+    if (capture_stats) {
+        D3D11_QUERY_DESC qd = {D3D11_QUERY_PIPELINE_STATISTICS, 0};
+        if (SUCCEEDED(g_dev->CreateQuery(&qd, &stats_query))) g_ctx->Begin(stats_query);
+    }
     if (need_ib) {
         const uint32_t off = g_iring.write(g_indices.data(), uint32_t(g_indices.size() * 4), 4);
         if (off == ~0u) {
@@ -1915,6 +1975,61 @@ void draw(const uint32_t* regs, uint32_t prim, uint32_t count, const IndexInfo& 
         g_ctx->DrawIndexed(uint32_t(g_indices.size()), 0, 0);
     } else {
         g_ctx->Draw(count, 0);
+    }
+    if (stats_query) {
+        g_ctx->End(stats_query);
+        D3D11_QUERY_DATA_PIPELINE_STATISTICS ps = {};
+        while (g_ctx->GetData(stats_query, &ps, sizeof(ps), 0) == S_FALSE) {
+        }
+        LOGI("CAP   stats: IA verts %llu prims %llu, VS %llu, clip in %llu out %llu, PS %llu", ps.IAVertices,
+             ps.IAPrimitives, ps.VSInvocations, ps.CInvocations, ps.CPrimitives, ps.PSInvocations);
+        stats_query->Release();
+        static int so_done = 0;
+        if (ps.CInvocations && !ps.CPrimitives && so_done < 2 && !use_gs && !vs->code.empty()) {
+            // replay the draw with stream output of the vertex shader's SV_Position
+            so_done++;
+            const D3D11_SO_DECLARATION_ENTRY decl[] = {{0, "SV_Position", 0, 0, 4, 0}, {0, "TEXCOORD", 0, 0, 4, 0}};
+            const UINT stride = 32;
+            ID3D11GeometryShader* so_gs = nullptr;
+            g_dev->CreateGeometryShaderWithStreamOutput(vs->code.data(), vs->code.size(), decl, 2, &stride, 1,
+                                                        D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &so_gs);
+            D3D11_BUFFER_DESC bd = {};
+            bd.ByteWidth = 32 * 64;
+            bd.BindFlags = D3D11_BIND_STREAM_OUTPUT;
+            ID3D11Buffer *so_buf = nullptr, *so_read = nullptr;
+            g_dev->CreateBuffer(&bd, nullptr, &so_buf);
+            bd.BindFlags = 0;
+            bd.Usage = D3D11_USAGE_STAGING;
+            bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            g_dev->CreateBuffer(&bd, nullptr, &so_read);
+            if (so_gs && so_buf && so_read) {
+                const UINT zero = 0;
+                g_ctx->GSSetShader(so_gs, nullptr, 0);
+                g_ctx->SOSetTargets(1, &so_buf, &zero);
+                g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+                g_ctx->DrawIndexed(std::min<uint32_t>(uint32_t(g_indices.size()), 64), 0, 0);
+                ID3D11Buffer* none = nullptr;
+                g_ctx->SOSetTargets(1, &none, &zero);
+                g_ctx->GSSetShader(nullptr, nullptr, 0);
+                g_ctx->IASetPrimitiveTopology(topo);
+                g_ctx->CopyResource(so_read, so_buf);
+                D3D11_MAPPED_SUBRESOURCE m;
+                if (SUCCEEDED(g_ctx->Map(so_read, 0, D3D11_MAP_READ, 0, &m))) {
+                    const float* v = static_cast<const float*>(m.pData);
+                    for (int k = 0; k < 4; k++)
+                        LOGI("CAP   SO vertex %d (index %u): pos %g %g %g %g  t0 %g %g %g %g", k, g_indices[k], v[k * 8],
+                             v[k * 8 + 1], v[k * 8 + 2], v[k * 8 + 3], v[k * 8 + 4], v[k * 8 + 5], v[k * 8 + 6], v[k * 8 + 7]);
+                    g_ctx->Unmap(so_read, 0);
+                }
+                LOGI("CAP   SO sys: ndc scale %g %g %g offset %g %g %g vte %X base %d vf95 off %u endian %u size %u",
+                     sys[0].ndc_scale[0], sys[0].ndc_scale[1], sys[0].ndc_scale[2], sys[0].ndc_offset[0],
+                     sys[0].ndc_offset[1], sys[0].ndc_offset[2], sys[0].vte_flags, sys[0].base_index,
+                     sys[0].vfetch[95][0], sys[0].vfetch[95][1], sys[0].vfetch[95][2]);
+            }
+            release(so_gs);
+            release(so_buf);
+            release(so_read);
+        }
     }
     g_ctx->GSSetShader(nullptr, nullptr, 0);
     if (g_capture_frame && g_frame == g_capture_frame && rt_mask) {
@@ -1929,6 +2044,19 @@ void draw(const uint32_t* regs, uint32_t prim, uint32_t count, const IndexInfo& 
     ID3D11RenderTargetView* none[4] = {};
     g_ctx->OMSetRenderTargets(4, none, nullptr);
     g_stats.draws_submitted++;
+}
+
+// Development aid: creating build\cmakein\capture.now captures the next frame (see SWSBR_CAPTURE).
+void poll_capture_trigger() {
+    if (g_frame % 30) return;
+    const std::filesystem::path flag = g_cache_dir.parent_path() / "capture.now";
+    std::error_code ec;
+    if (!std::filesystem::exists(flag, ec)) return;
+    std::filesystem::remove(flag, ec);
+    std::filesystem::create_directories(g_cache_dir.parent_path() / "capture", ec);
+    g_capture_frame = g_frame + 2;
+    g_capture_seq = 0;
+    LOGI("Renderer: capturing frame %llu", g_capture_frame);
 }
 
 void swap(uint32_t frontbuffer_phys, const uint32_t* fetch) {
@@ -1992,6 +2120,7 @@ void swap(uint32_t frontbuffer_phys, const uint32_t* fetch) {
             }
             g_frame++;
             g_resolved_ranges.clear();
+            poll_capture_trigger();
             return;
         }
     }
@@ -2035,6 +2164,7 @@ void swap(uint32_t frontbuffer_phys, const uint32_t* fetch) {
     }
     g_frame++;
     g_resolved_ranges.clear();
+    poll_capture_trigger();
 }
 
 ID3D11ShaderResourceView* frontbuffer(uint32_t* w, uint32_t* h) {

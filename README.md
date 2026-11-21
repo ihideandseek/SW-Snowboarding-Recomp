@@ -19,7 +19,7 @@ disc images and extracted files out of git.
 | Window, D3D11 presenter, in-game settings overlay | Done |
 | Launcher (setup, settings, play) | Done |
 | GPU command processor (PM4 ring, indirect buffers, predicated tiling, scratch write-back, fences, CPU callbacks, XPS kicks, vblank) | Done |
-| Xenos renderer on Direct3D 11 (shader microcode → HLSL, vertex fetch, textures, EDRAM render targets, GPU resolves, front buffer) | **Working:** logo videos, title screen, menus and the in-engine 3D intro render at 60 fps. Missing: texture mip levels, 3D/array textures, point sprites, gamma-correct EDRAM formats. Gameplay not checked yet. |
+| Xenos renderer on Direct3D 11 (shader microcode → HLSL, vertex fetch, textures, EDRAM render targets, GPU resolves, front buffer) | **Working:** menus and cutscenes render at 60 fps. Gameplay renders and plays at 30 fps, the game's own rate. Missing: texture mip levels, 3D/array textures, point sprites, gamma-correct EDRAM formats. Some translucent volumes near the start area show a salmon tint. |
 | **XMA audio decoding** | **Not started.** XMA contexts output silence; software-mixed audio is routed to XAudio2. |
 | Online / system link | Out of scope (offline stubs) |
 
@@ -27,10 +27,9 @@ The game logic runs as recompiled native code. On boot the recompiled CRT and en
 threads, Direct3D initialises the GPU ring buffer, the Bink and audio threads start, and the render loop
 submits frames at 60 Hz through the emulated command processor, which hands draws to the Direct3D 11 renderer.
 
-**Current boot frontier.** The publisher logo videos, the title screen ("Press the Start button"), the in-engine
-3D intro flyover and the rider, inventory and board menus all render at 60 fps. Pressing Start loads the
-save (`userdata\content\DEFAULT.SAV`), and the game writes it back when the profile changes. Gameplay itself
-has not been checked yet.
+**Current boot frontier.** The game is playable. Start loads the save, and the rider and inventory menus lead
+into the first area. The world, the rider, tricks and scoring, and the HUD all render. Gameplay runs at 30 fps,
+the game's own rate. Menus and videos run at 60 fps.
 
 ## Requirements
 
@@ -138,6 +137,16 @@ Linux Ghidra lane or any other PowerPC disassembler.
 - `SWSBR_CPU_RESOLVE=1` resolves through the CPU into guest memory instead of keeping resolves on the GPU.
 - `SWSBR_XTRACE=1` logs XAM content/device/notification calls and file operations on save content (with a
   guest backtrace for reads).
+- `SWSBR_INPUT_SCRIPT="28:start,40:a,48:start,70:a,104:lup:12"` presses virtual pad buttons (`a b x y start back
+  up down left right lb rb`) or pushes the left stick (`lup ldown lleft lright`) at given times in seconds after
+  launch. Each step lasts 0.2 s unless you add `:seconds`. It works without window focus, which makes test runs
+  repeatable.
+- Creating `build\cmake\bin\capture.now` while the game runs captures the next frame, the same way
+  `SWSBR_CAPTURE` does. Captured draws also log Direct3D pipeline statistics, and draws that the clipper
+  rejects entirely are replayed with stream output so their vertex positions are logged.
+- `SWSBR_BINLOG=<seconds>` logs predicated-tiling bin selects, bin masks, packet histograms and interrupt
+  callbacks, starting after the delay.
+- Unhandled exceptions log the host call stack resolved to `sub_XXXXXXXX` names (the guest addresses).
 
 Hardware details the runtime reproduces, found during bring-up:
 
@@ -163,6 +172,20 @@ Hardware details the runtime reproduces, found during bring-up:
   `ERROR_IO_PENDING` as "storage device removed".
 - Content enumeration must filter by content type: the title enumerates marketplace content (type 2) at boot
   and would otherwise mount the save folder as DLC.
+- `XamCreateEnumeratorHandle` returns its handle through its 8th argument and owns a private block (24-byte
+  header plus the requested size) that `XamGetPrivateEnumStructureFromHandle` hands back. The level loader
+  clears that block, so a null block crashes on level start.
+- Occlusion queries (`EVENT_WRITE_ZPD`): D3D marks the end of a query with `0xFFFFFEED` in the sample-count block
+  at `RB_SAMPLE_COUNT_ADDR` and spins in `GetData` until the GPU replaces it. The runtime reports a fixed number
+  of visible samples.
+- `PA_CL_VTE_CNTL.vtx_xy_fmt` / `vtx_z_fmt` = 1 mean the shader already divided XY / Z by W (normal clip-space
+  output has both 0). Getting this backwards puts every 3D vertex off-screen while 2D quads still work.
+- PM4 `0x59` is `EVENT_WRITE_CFL` and `0x5A` is `EVENT_WRITE_EXT`. D3D's predicated tiling reads the extents
+  written by `EVENT_WRITE_EXT` (x/y in 8-pixel units, z 0..1) in a GPU interrupt callback and patches each draw's
+  bin mask for the following tiles. Without extents, draws stay in the first tile only.
+- Depth resolves use a `k_8_8_8_8` destination but are sampled as `k_24_8(_FLOAT)`, so the runtime keeps them as
+  float depth. Tiled resolves can fill a texture whose first tile's copy is shorter than the whole texture, so
+  resolve targets grow when a texture fetch asks for more rows.
 
 ### Renderer
 
@@ -184,7 +207,8 @@ and tiling formulas follow the documentation in [Xenia](https://github.com/xenia
 
 ## Roadmap
 
-1. **Renderer completion.** Texture mip levels and packed mips, 3D and array textures, point sprites,
+1. **Renderer completion.** Texture mip levels and packed mips, 3D and array textures, point sprites, the
+   salmon tint on translucent volumes,
    gamma-correct EDRAM formats, depth bias. After that the render-scale and MSAA settings can take effect.
 2. **XMA decoding** for music and streamed sounds (`Data360_StreamedSounds*.forge`).
 3. Function overrides for hot paths (memcpy/memset, critical sections) and frame pacing.

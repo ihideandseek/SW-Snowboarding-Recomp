@@ -5,6 +5,8 @@
 #include "renderer.h"
 #include "../kernel/kernel.h"
 
+#include <map>
+#include <string>
 #include <vector>
 
 #include <atomic>
@@ -122,6 +124,43 @@ bool g_trace = GetEnvironmentVariableW(L"SWSBR_PM4", nullptr, 0) != 0;
 // Predicated tiling: D3D replays a command buffer once per EDRAM tile and marks per-tile packets with the
 // predicate bit (header bit 0). Such a packet runs only when the current bin select overlaps the bin mask.
 uint64_t g_bin_mask = ~0ull, g_bin_select = ~0ull;
+// SWSBR_BINLOG=1: log bin selects and how many predicated draws each one ran / skipped (development aid)
+// (the value is a delay in seconds before logging starts)
+const uint64_t g_binlog_start = [] {
+    wchar_t b[16];
+    return GetEnvironmentVariableW(L"SWSBR_BINLOG", b, 16) ? GetTickCount64() + uint64_t(_wtoi(b)) * 1000 : ~0ull;
+}();
+bool g_binlog = false;
+uint32_t g_bin_ran = 0, g_bin_skipped = 0, g_binlog_lines = 0;
+std::map<uint64_t, uint32_t> g_mask_hist;
+std::map<std::string, uint32_t> g_mask_src;  // how bin masks were set
+uint32_t g_op_hist[128];
+void binlog_flush(const char* why) {
+    g_binlog = GetTickCount64() >= g_binlog_start;
+    if (!g_binlog || g_binlog_lines > 400 || (!g_bin_ran && !g_bin_skipped)) return;
+    g_binlog_lines++;
+    std::string masks;
+    for (auto& [m, n] : g_mask_hist) {
+        char b[48];
+        snprintf(b, sizeof(b), " %llX:%u", (unsigned long long)m, n);
+        masks += b;
+        if (masks.size() > 300) break;
+    }
+    std::string src;
+    for (auto& [k, n] : g_mask_src) {
+        src += " " + k + ":" + std::to_string(n);
+        if (src.size() > 400) break;
+    }
+    LOGI("BIN select %016llX (%s): predicated draws ran %u skipped %u; masks%s; packets%s", (unsigned long long)g_bin_select,
+         why, g_bin_ran, g_bin_skipped, masks.c_str(), src.c_str());
+    g_mask_src.clear();
+    std::string ops;
+    for (int i = 0; i < 128; i++)
+        if (g_op_hist[i]) ops += " " + std::to_string(i) + ":" + std::to_string(g_op_hist[i]), g_op_hist[i] = 0;
+    LOGI("BIN   ops (decimal opcode:count)%s", ops.c_str());
+    g_bin_ran = g_bin_skipped = 0;
+    g_mask_hist.clear();
+}
 
 }  // namespace
 // VdSwap writes this marker into the NOP packet it leaves in the ring (see kernel_video.cpp)
@@ -132,9 +171,24 @@ void execute_type3(Reader& r, uint32_t header, int depth) {
     const uint32_t op = (header >> 8) & 0x7F;
     const uint32_t count = ((header >> 16) & 0x3FFF) + 1;
     const uint32_t start = r.pos;
-    if ((header & 1) && !(g_bin_mask & g_bin_select)) {
-        r.pos = start + count;
-        return;
+    const bool is_draw = op == 0x22 || op == 0x36;
+    if (g_binlog) g_op_hist[op]++;
+    if (g_binlog && (op == 0x50 || op == 0x51 || (op >= 0x60 && op <= 0x63) || op == 0x59)) {
+        char k[64];
+        Reader peek = r;
+        snprintf(k, sizeof(k), "op%02X%s%s n%u v%08X", op, (header & 1) ? "P" : "", r.ring ? "rb" : "ib", count, peek.read());
+        g_mask_src[k]++;
+    }
+    if (header & 1) {
+        const bool pass = (g_bin_mask & g_bin_select) != 0;
+        if (g_binlog && is_draw) {
+            (pass ? g_bin_ran : g_bin_skipped)++;
+            g_mask_hist[g_bin_mask]++;
+        }
+        if (!pass) {
+            r.pos = start + count;
+            return;
+        }
     }
     if (g_trace && op != 0x22 && op != 0x36 && op != 0x2D && op != 0x10) {
         Reader peek = r;
@@ -202,6 +256,7 @@ void execute_type3(Reader& r, uint32_t header, int depth) {
             break;
         }
         case 0x51: {  // SET_BIN_SELECT (64-bit)
+            binlog_flush("0x51");
             const uint64_t hi = r.read(), lo = r.read();
             g_bin_select = (hi << 32) | lo;
             skip_rest();
@@ -216,6 +271,7 @@ void execute_type3(Reader& r, uint32_t header, int depth) {
             skip_rest();
             break;
         case 0x62:  // SET_BIN_SELECT_LO
+            binlog_flush("0x62");
             g_bin_select = (g_bin_select & 0xFFFFFFFF00000000ull) | r.read();
             skip_rest();
             break;
@@ -365,19 +421,56 @@ void execute_type3(Reader& r, uint32_t header, int depth) {
             skip_rest();
             break;
         }
-        case 0x59: {  // EVENT_WRITE_EXT: screen extents for the tile resolve
+        case 0x59:  // EVENT_WRITE_CFL: cache flush done event (nothing to do)
+            skip_rest();
+            break;
+        case 0x5A: {  // EVENT_WRITE_EXT: screen extents of the previous draws
+            // D3D builds predicated-tiling bin masks from these. x/y are in units of 8 pixels, z is 0..1: report the
+            // whole 8192x8192 surface (values as in Xenia) so every tile keeps the draws.
             const uint32_t initiator = r.read(), addr = r.read();
             (void)initiator;
-            const uint16_t extents[] = {0, 0x1FFF, 0, 0x1FFF, 0, 0x1FFF};
+            const uint16_t extents[] = {0, 8192 >> 3, 0, 8192 >> 3, 0, 1};
+            if (g_binlog && g_binlog_lines < 380) {
+                const uint32_t a = phys(addr & ~3u);
+                g_binlog_lines++;
+                LOGI("BIN ext @%08X (endian %u, initiator %08X) before: %08X %08X %08X %08X | %08X %08X", addr & ~3u,
+                     addr & 3, initiator, mem::r32(a - 4), mem::r32(a), mem::r32(a + 4), mem::r32(a + 8),
+                     mem::r32(a + 12), mem::r32(a + 16));
+            }
             for (int i = 0; i < 6; i++) mem::w16(phys(addr & ~3u) + i * 2, extents[i]);
             skip_rest();
             break;
         }
-        case 0x5B:  // EVENT_WRITE_ZPD
+        case 0x5B: {  // EVENT_WRITE_ZPD: occlusion query begin/end
+            // D3D writes 0xFFFFFEED into ZPass_A/B (little-endian, as the GPU sees it) when it ends a query and
+            // polls until the GPU replaces the block with sample counts. Without real occlusion results, report a
+            // fixed number of passing samples so queries finish and objects count as visible.
+            r.read();
+            const uint32_t addr = g_regs[0x2325];  // RB_SAMPLE_COUNT_ADDR
+            if (addr) {
+                uint32_t* block = reinterpret_cast<uint32_t*>(mem::host(phys(addr & ~3u)));
+                const uint32_t kFinished = 0xFFFFFEEDu;  // host (little-endian) view of the GPU value
+                const bool end = (block[0] == kFinished && block[1] == kFinished) ||
+                                 (block[2] == kFinished && block[3] == kFinished) ||
+                                 (block[4] == kFinished && block[5] == kFinished);
+                memset(block, 0, 8 * sizeof(uint32_t));
+                if (end) {
+                    constexpr uint32_t kFakeSamples = 1000;
+                    block[0] = kFakeSamples;  // ZPass_A
+                    block[4] = kFakeSamples;  // Total_A
+                }
+            }
             skip_rest();
             break;
+        }
         case 0x54: {  // INTERRUPT
             const uint32_t cpu_mask = r.read();
+            if (g_binlog && g_binlog_lines < 390) {
+                const uint32_t blk = mem::r32(g_irq_data + 10900);
+                g_binlog_lines++;
+                LOGI("BIN interrupt mask %X: cb %08X item %08X", cpu_mask, blk ? mem::r32(blk + 16) : 0,
+                     blk ? mem::r32(blk + 20) : 0);
+            }
             for (uint32_t cpu = 0; cpu < 6; cpu++)
                 if (cpu_mask & (1u << cpu)) dispatch_interrupt(1, cpu);
             skip_rest();

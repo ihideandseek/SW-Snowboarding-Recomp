@@ -4,6 +4,7 @@
 #include "../ui/ui.h"
 
 #include <Xinput.h>
+#include <chrono>
 #include <deque>
 #include <filesystem>
 #include <mutex>
@@ -18,6 +19,58 @@ namespace {
 
 // ---- input --------------------------------------------------------------------------------------
 bool key(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+// SWSBR_INPUT_SCRIPT="28:start,40:a,48:start" presses virtual pad buttons at those times (seconds after
+// launch, held for 0.2 s), regardless of window focus. A development aid for repeatable test runs.
+struct ScriptStep {
+    double t, dur;
+    WORD buttons;
+    SHORT lx, ly;
+};
+const std::vector<ScriptStep>& input_script() {
+    static const std::vector<ScriptStep> steps = [] {
+        std::vector<ScriptStep> v;
+        char buf[2048];
+        if (!GetEnvironmentVariableA("SWSBR_INPUT_SCRIPT", buf, sizeof(buf))) return v;
+        static const struct { const char* name; WORD bit; } names[] = {
+            {"a", XINPUT_GAMEPAD_A}, {"b", XINPUT_GAMEPAD_B}, {"x", XINPUT_GAMEPAD_X}, {"y", XINPUT_GAMEPAD_Y},
+            {"start", XINPUT_GAMEPAD_START}, {"back", XINPUT_GAMEPAD_BACK}, {"up", XINPUT_GAMEPAD_DPAD_UP},
+            {"down", XINPUT_GAMEPAD_DPAD_DOWN}, {"left", XINPUT_GAMEPAD_DPAD_LEFT}, {"right", XINPUT_GAMEPAD_DPAD_RIGHT},
+            {"lb", XINPUT_GAMEPAD_LEFT_SHOULDER}, {"rb", XINPUT_GAMEPAD_RIGHT_SHOULDER}};
+        // token: time:name[:duration]; names are buttons or lup/ldown/lleft/lright (left stick)
+        for (char* tok = strtok(buf, ","); tok; tok = strtok(nullptr, ",")) {
+            char* colon = strchr(tok, ':');
+            if (!colon) continue;
+            *colon = 0;
+            char* name = colon + 1;
+            double dur = 0.2;
+            if (char* c2 = strchr(name, ':')) *c2 = 0, dur = atof(c2 + 1);
+            ScriptStep st{atof(tok), dur, 0, 0, 0};
+            for (auto& n : names)
+                if (!_stricmp(name, n.name)) st.buttons = n.bit;
+            if (!_stricmp(name, "lup")) st.ly = 32767;
+            if (!_stricmp(name, "ldown")) st.ly = -32767;
+            if (!_stricmp(name, "lleft")) st.lx = -32767;
+            if (!_stricmp(name, "lright")) st.lx = 32767;
+            if (st.buttons || st.lx || st.ly) v.push_back(st);
+        }
+        LOGI("Input script: %zu steps", v.size());
+        return v;
+    }();
+    return steps;
+}
+WORD scripted_buttons(SHORT* lx, SHORT* ly) {
+    static const auto t0 = std::chrono::steady_clock::now();
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    WORD b = 0;
+    for (const ScriptStep& st : input_script())
+        if (now >= st.t && now < st.t + st.dur) {
+            b |= st.buttons;
+            if (st.lx) *lx = st.lx;
+            if (st.ly) *ly = st.ly;
+        }
+    return b;
+}
 
 bool read_pad(int user, XINPUT_STATE& s) {
     memset(&s, 0, sizeof(s));
@@ -49,8 +102,18 @@ bool read_pad(int user, XINPUT_STATE& s) {
         if (key('I') || key('K')) s.Gamepad.sThumbRY = axis('K', 'I');
         connected = true;
     }
+    const bool scripted = user == 0 && !input_script().empty();
+    if (scripted) {
+        SHORT lx = 0, ly = 0;
+        const WORD b = scripted_buttons(&lx, &ly);
+        s.Gamepad.wButtons |= b;
+        if (lx) s.Gamepad.sThumbLX = lx;
+        if (ly) s.Gamepad.sThumbLY = ly;
+        s.dwPacketNumber += b + uint16_t(lx) + uint16_t(ly);
+        connected = true;
+    }
     if (!connected) return false;
-    if (ui::overlay_open() || !ui::window_focused()) {
+    if (!scripted && (ui::overlay_open() || !ui::window_focused())) {
         const DWORD packet = s.dwPacketNumber;
         memset(&s, 0, sizeof(s));
         s.dwPacketNumber = packet;
@@ -114,9 +177,15 @@ void set_content_type(const fs::path& dir, uint32_t type) {
 
 struct EnumObject : Object {
     EnumObject() : Object(ObjType::Enumerator) {}
+    ~EnumObject() override {
+        if (private_block) mem::heap_free(private_block);
+    }
     std::vector<std::vector<uint8_t>> items;
     size_t next = 0;
     uint32_t item_size = 0;
+    // XamCreateEnumeratorHandle: guest block (24-byte header + the caller's private data) returned by
+    // XamGetPrivateEnumStructureFromHandle
+    uint32_t private_block = 0;
 };
 
 uint32_t g_execution_id = 0;
@@ -237,13 +306,21 @@ KFUNC(XamUserCreateStatsEnumerator) { ret(ctx, X_ERROR_FUNCTION_FAILED); }
 // ---------------------------------------------------------------------------------------------
 // Enumerators
 KFUNC(XamCreateEnumeratorHandle) {
+    // (user, app_id, open_message, close_message, extra_size, item_count, flags, handle_ptr)
     auto e = std::make_shared<EnumObject>();
-    if (arg(ctx, 6)) mem::w32(arg(ctx, 6), add_handle(e));
+    const uint32_t extra = std::min<uint32_t>(arg(ctx, 4), 1u << 20);
+    e->private_block = mem::heap_alloc(24 + extra, 16);
+    if (e->private_block) memset(mem::host(e->private_block), 0, 24 + extra);
+    XTRACE("XT XamCreateEnumeratorHandle(app %X, open %X, close %X, extra %u, items %u, flags %X)", arg(ctx, 1),
+           arg(ctx, 2), arg(ctx, 3), arg(ctx, 4), arg(ctx, 5), arg(ctx, 6));
+    if (arg(ctx, 7)) mem::w32(arg(ctx, 7), add_handle(e));
     ret(ctx, X_ERROR_SUCCESS);
 }
 KFUNC(XamGetPrivateEnumStructureFromHandle) {
-    if (arg(ctx, 1)) mem::w32(arg(ctx, 1), 0);
-    ret(ctx, X_ERROR_FUNCTION_FAILED);
+    // (handle, block_ptr): the caller writes its private data at block + 24
+    auto e = get_as<EnumObject>(arg(ctx, 0));
+    if (arg(ctx, 1)) mem::w32(arg(ctx, 1), e ? e->private_block : 0);
+    ret(ctx, e && e->private_block ? X_ERROR_SUCCESS : X_ERROR_FUNCTION_FAILED);
 }
 KFUNC(XamEnumerate) {
     // (handle, flags, buffer, buffer_size, items_returned_ptr, overlapped)
@@ -416,7 +493,10 @@ KFUNC(XNotifyGetNext) {
 
 // ---------------------------------------------------------------------------------------------
 // XMsg (in-process app messages)
-KFUNC(XMsgInProcessCall) { ret(ctx, X_ERROR_FUNCTION_FAILED); }
+KFUNC(XMsgInProcessCall) {
+    XTRACE("XT XMsgInProcessCall(app %X, msg %X)", arg(ctx, 0), arg(ctx, 1));
+    ret(ctx, X_ERROR_FUNCTION_FAILED);
+}
 KFUNC(XMsgStartIORequest) { ret(ctx, complete_overlapped(arg(ctx, 2), X_ERROR_FUNCTION_FAILED)); }
 KFUNC(XMsgStartIORequestEx) { ret(ctx, complete_overlapped(arg(ctx, 2), X_ERROR_FUNCTION_FAILED)); }
 KFUNC(XMsgCancelIORequest) { ret(ctx, 0); }

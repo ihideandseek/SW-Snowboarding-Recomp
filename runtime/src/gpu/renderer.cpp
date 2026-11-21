@@ -17,6 +17,7 @@
 #include <d3dcompiler.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -40,6 +41,8 @@ ID3D11DeviceContext* g_ctx = nullptr;
 std::mutex g_lock;
 bool g_ready = false;
 Stats g_stats{};
+// SWSBR_NO_MIPS=1 uploads only the base level of each texture (for comparing against the old behaviour)
+const bool g_mips_enabled = !GetEnvironmentVariableW(L"SWSBR_NO_MIPS", nullptr, 0);
 uint64_t g_skip[8] = {};  // 0 mode, 1 shader, 2 pitch, 3 no target, 4 primitive, 5 gs, 6 index ring
 std::unordered_map<uint64_t, int> g_logged;  // signatures already logged once
 bool log_once(uint64_t sig) { return g_logged.emplace(sig, 1).second; }
@@ -369,6 +372,7 @@ struct Texture {
     uint64_t checked_frame = 0;
     size_t checked_resolves = 0;
     uint32_t addr = 0, size = 0;
+    uint32_t mip_addr = 0, mip_size = 0;
     uint32_t width = 1, height = 1, depth = 1;
 };
 std::unordered_map<uint64_t, Texture*> g_textures;
@@ -434,17 +438,65 @@ Layout texture_layout(const TextureFetch& t) {
     return l;
 }
 
-// Converts one level (one slice/face) from guest layout into tightly packed host rows.
-void untile(const uint8_t* swapped, const Layout& l, const HostFormat& hf, std::vector<uint8_t>& out) {
+uint32_t log2_ceil(uint32_t v) { return v <= 1 ? 0 : 32 - uint32_t(std::countl_zero(v - 1)); }
+uint32_t ceil_div(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
+
+// Strides of a stored mip level (level >= 1, or 0 for a packed tail stored in the mip region): mips take their
+// pitch and height from the base size rounded up to a power of two, aligned to 32x32-block tiles.
+Layout mip_layout(const TextureFetch& t, const FormatInfo& fi, uint32_t level) {
+    Layout l{};
+    l.bpb = fi.bytes_per_block;
+    l.tiled = t.tiled;
+    const uint32_t pitch_tex = std::max<uint32_t>((1u << log2_ceil(t.width)) >> level, 1);
+    const uint32_t rows_tex = std::max<uint32_t>((1u << log2_ceil(t.height)) >> level, 1);
+    l.pitch_blocks = align_up(ceil_div(pitch_tex, fi.block_w), 32);
+    l.row_bytes = l.pitch_blocks * l.bpb;
+    if (!t.tiled) l.row_bytes = align_up(l.row_bytes, 256);
+    l.slice_bytes = align_up(l.row_bytes * align_up(ceil_div(rows_tex, fi.block_h), 32), 4096);
+    return l;
+}
+
+// First mip level stored in the packed tail (32x32 tile holding every level whose shorter side is <= 16 texels).
+uint32_t packed_mip_level(uint32_t w, uint32_t h) {
+    const uint32_t s = log2_ceil(std::min(w, h));
+    return s > 4 ? s - 4 : 0;
+}
+
+// Block offset of a level inside the packed tail (from Xenia's texture_util, 2D only).
+bool packed_mip_offset(uint32_t w, uint32_t h, const FormatInfo& fi, uint32_t mip, uint32_t& xb, uint32_t& yb) {
+    const uint32_t lw = log2_ceil(w), lh = log2_ceil(h), ls = std::min(lw, lh);
+    xb = yb = 0;
+    if (ls > 4 + mip) return false;
+    const uint32_t base = ls > 4 ? ls - 4 : 0, pm = mip - base;
+    if (pm < 3) {
+        if (lw > lh) yb = 16 >> pm;
+        else xb = 16 >> pm;
+    } else if (lw > lh) {
+        xb = (1u << (lw - base)) >> (pm - 2);
+    } else {
+        yb = (1u << (lh - base)) >> (pm - 2);
+    }
+    xb /= fi.block_w;
+    yb /= fi.block_h;
+    return true;
+}
+
+// Converts one level (one slice/face) from guest layout into tightly packed host rows. (ox, oy) is the level's
+// block offset inside a packed mip tail; out_w/out_h are the host level's size in blocks (data beyond the guest
+// extent l.blocks_w/h stays zero); limit is the number of readable bytes at `swapped`.
+void untile(const uint8_t* swapped, const Layout& l, uint32_t ox, uint32_t oy, uint32_t out_w, uint32_t out_h,
+            uint32_t limit, const HostFormat& hf, std::vector<uint8_t>& out) {
     const uint32_t hbpb = hf.conv == kDirect ? l.bpb : hf.host_bpb;
-    out.assign(size_t(l.blocks_w) * l.blocks_h * hbpb, 0);
+    out.assign(size_t(out_w) * out_h * hbpb, 0);
     const uint32_t bpb_log2 = log2_floor(l.bpb);
-    for (uint32_t y = 0; y < l.blocks_h; y++) {
-        uint8_t* dst = out.data() + size_t(y) * l.blocks_w * hbpb;
-        for (uint32_t x = 0; x < l.blocks_w; x++) {
-            const uint32_t off = l.tiled ? uint32_t(tiled_offset_2d(int32_t(x), int32_t(y), l.pitch_blocks, bpb_log2))
-                                         : y * l.row_bytes + x * l.bpb;
-            if (off + l.bpb > l.slice_bytes) continue;
+    const uint32_t ey = std::min(l.blocks_h, out_h), ex = std::min(l.blocks_w, out_w);
+    for (uint32_t y = 0; y < ey; y++) {
+        uint8_t* dst = out.data() + size_t(y) * out_w * hbpb;
+        for (uint32_t x = 0; x < ex; x++) {
+            const uint32_t gx = x + ox, gy = y + oy;
+            const uint32_t off = l.tiled ? uint32_t(tiled_offset_2d(int32_t(gx), int32_t(gy), l.pitch_blocks, bpb_log2))
+                                         : gy * l.row_bytes + gx * l.bpb;
+            if (off + l.bpb > limit) continue;
             const uint8_t* s = swapped + off;
             uint8_t* d = dst + size_t(x) * hbpb;
             if (hf.conv == kDirect) {
@@ -482,6 +534,9 @@ void untile(const uint8_t* swapped, const Layout& l, const HostFormat& hf, std::
         }
     }
 }
+void untile(const uint8_t* swapped, const Layout& l, const HostFormat& hf, std::vector<uint8_t>& out) {
+    untile(swapped, l, 0, 0, l.blocks_w, l.blocks_h, l.slice_bytes, hf, out);
+}
 
 ID3D11ShaderResourceView* make_dummy(uint32_t dim) {
     const uint32_t px[6] = {0, 0, 0, 0, 0, 0};
@@ -512,8 +567,11 @@ struct ResolveTarget;
 ID3D11ShaderResourceView* resolved_texture(const TextureFetch& t, uint32_t pitch_blocks, Texture& cache);
 
 bool overlaps_resolve(const Texture& t) {
-    for (size_t i = t.checked_resolves; i < g_resolved_ranges.size(); i++)
-        if (g_resolved_ranges[i].start < t.addr + t.size && t.addr < g_resolved_ranges[i].end) return true;
+    for (size_t i = t.checked_resolves; i < g_resolved_ranges.size(); i++) {
+        const Range& r = g_resolved_ranges[i];
+        if (r.start < t.addr + t.size && t.addr < r.end) return true;
+        if (t.mip_size && r.start < t.mip_addr + t.mip_size && t.mip_addr < r.end) return true;
+    }
     return false;
 }
 
@@ -524,12 +582,31 @@ ID3D11ShaderResourceView* get_texture(const TextureFetch& t, uint32_t decl_dim, 
     const bool cube = decl_dim == 3;
     if (decl_dim == 2) return g_dummy[2];  // 3D / stacked textures are not supported yet
     const Layout l = texture_layout(t);
+    const FormatInfo fi = format_info(t.format);
     const uint32_t faces = cube ? 6 : 1;
     const uint32_t size = l.slice_bytes * faces;
     if (size > 64u << 20) return g_dummy[decl_dim];
+    // Mip chain: level 0 at base_address, levels 1..max at mip_address; levels from packed_level on share one
+    // stored tail level.
+    uint32_t max_level = 0;
+    if (t.mip_address && g_mips_enabled)
+        max_level = std::min(t.mip_max_level, log2_floor(std::max(t.width, t.height)));
+    const uint32_t packed_level = t.packed_mips ? packed_mip_level(t.width, t.height) : 32;
+    // byte offset of stored level s in the mip region (s is 0 only for a tail that starts at level 0)
+    auto mip_offset = [&](uint32_t s) {
+        uint32_t o = 0;
+        for (uint32_t k = 1; k < s; k++) o += mip_layout(t, fi, k).slice_bytes * faces;
+        return o;
+    };
+    uint32_t mip_size = 0;
+    if (max_level) {
+        const uint32_t last_stored = std::min(max_level, packed_level);
+        mip_size = mip_offset(last_stored) + mip_layout(t, fi, last_stored).slice_bytes * faces;
+        if (mip_size > 64u << 20) max_level = 0, mip_size = 0;
+    }
     const uint32_t kparts[] = {t.base_address, uint32_t(t.format) | (uint32_t(t.endian) << 8) | (t.tiled << 10) |
                                                    (decl_dim << 11) | (uint32_t(is_signed) << 13),
-                               t.width, t.height, l.pitch_blocks};
+                               t.width, t.height, l.pitch_blocks, t.mip_address | max_level | (t.packed_mips << 4)};
     const uint64_t key = hash64(kparts, sizeof(kparts));
     Texture*& tex = g_textures[key];
     if (!tex) {
@@ -544,6 +621,8 @@ ID3D11ShaderResourceView* get_texture(const TextureFetch& t, uint32_t decl_dim, 
     *out_d = 1;
     tex->addr = t.base_address;
     tex->size = size;
+    tex->mip_addr = t.mip_address;
+    tex->mip_size = mip_size;
     if (!cube && t.tiled) {
         if (ID3D11ShaderResourceView* r = resolved_texture(t, l.pitch_blocks, *tex)) return r;
     }
@@ -553,27 +632,60 @@ ID3D11ShaderResourceView* get_texture(const TextureFetch& t, uint32_t decl_dim, 
     tex->checked_frame = g_frame;
     tex->checked_resolves = g_resolved_ranges.size();
     const uint8_t* src = gmem(t.base_address);
-    const uint64_t h = hash64(src, size);
+    const uint8_t* msrc = mip_size ? gmem(t.mip_address) : nullptr;
+    uint64_t h = hash64(src, size);
+    if (msrc) h ^= hash64(msrc, mip_size) * 0x9E3779B97F4A7C15ull;
     if (tex->srv && h == tex->content_hash) return tex->srv;
     tex->content_hash = h;
-    // swap and untile
-    std::vector<uint8_t> swapped(size);
-    const uint32_t* s32 = reinterpret_cast<const uint32_t*>(src);
-    uint32_t* d32 = reinterpret_cast<uint32_t*>(swapped.data());
+    // swap
     const uint32_t e = uint32_t(t.endian);
-    for (uint32_t i = 0; i < size / 4; i++) d32[i] = gpu_swap32(s32[i], e);
+    auto swap_region = [e](const uint8_t* from, uint32_t bytes) {
+        std::vector<uint8_t> v(bytes);
+        const uint32_t* s32 = reinterpret_cast<const uint32_t*>(from);
+        uint32_t* d32 = reinterpret_cast<uint32_t*>(v.data());
+        for (uint32_t i = 0; i < bytes / 4; i++) d32[i] = gpu_swap32(s32[i], e);
+        return v;
+    };
+    const std::vector<uint8_t> swapped = swap_region(src, size);
+    const std::vector<uint8_t> mswapped = msrc ? swap_region(msrc, mip_size) : std::vector<uint8_t>();
     const HostFormat hf = host_format(t.format, is_signed);
-    const FormatInfo fi = format_info(t.format);
     const bool bc = fi.block_w == 4;
-    std::vector<std::vector<uint8_t>> levels(faces);
-    for (uint32_t f = 0; f < faces; f++) untile(swapped.data() + size_t(f) * l.slice_bytes, l, hf, levels[f]);
-    D3D11_SUBRESOURCE_DATA sd[6];
     const uint32_t hbpb = hf.conv == kDirect ? l.bpb : hf.host_bpb;
-    for (uint32_t f = 0; f < faces; f++) sd[f] = {levels[f].data(), l.blocks_w * hbpb, 0};
+    const uint32_t host_w = bc ? l.blocks_w * 4 : t.width, host_h = bc ? l.blocks_h * 4 : t.height;
+    const uint32_t nlev = max_level + 1;
+    // untile every level of every face; subresource index = face * nlev + level
+    std::vector<std::vector<uint8_t>> data(size_t(faces) * nlev);
+    std::vector<D3D11_SUBRESOURCE_DATA> sd(data.size());
+    for (uint32_t lev = 0; lev < nlev; lev++) {
+        const uint32_t ow = ceil_div(std::max(host_w >> lev, 1u), fi.block_w);
+        const uint32_t oh = ceil_div(std::max(host_h >> lev, 1u), fi.block_h);
+        const bool in_tail = lev >= packed_level;
+        uint32_t ox = 0, oy = 0;
+        if (in_tail) packed_mip_offset(t.width, t.height, fi, lev, ox, oy);
+        Layout ll;
+        const uint8_t* region;
+        uint32_t region_bytes, off;
+        if (lev == 0) {
+            ll = l, region = swapped.data(), region_bytes = size, off = 0;
+        } else {
+            const uint32_t stored = std::min(lev, packed_level);
+            ll = mip_layout(t, fi, stored);
+            region = mswapped.data(), region_bytes = mip_size, off = mip_offset(stored);
+        }
+        ll.blocks_w = ceil_div(std::max(t.width >> lev, 1u), fi.block_w);
+        ll.blocks_h = ceil_div(std::max(t.height >> lev, 1u), fi.block_h);
+        for (uint32_t f = 0; f < faces; f++) {
+            const uint32_t fo = off + f * ll.slice_bytes;
+            const uint32_t limit = fo < region_bytes ? region_bytes - fo : 0;
+            std::vector<uint8_t>& out = data[size_t(f) * nlev + lev];
+            untile(region + (limit ? fo : 0), ll, ox, oy, ow, oh, limit, hf, out);
+            sd[size_t(f) * nlev + lev] = {out.data(), ow * hbpb, 0};
+        }
+    }
     D3D11_TEXTURE2D_DESC td = {};
-    td.Width = bc ? l.blocks_w * 4 : t.width;
-    td.Height = bc ? l.blocks_h * 4 : t.height;
-    td.MipLevels = 1;
+    td.Width = host_w;
+    td.Height = host_h;
+    td.MipLevels = nlev;
     td.ArraySize = faces;
     td.Format = hf.fmt;
     td.SampleDesc.Count = 1;
@@ -583,13 +695,15 @@ ID3D11ShaderResourceView* get_texture(const TextureFetch& t, uint32_t decl_dim, 
     ID3D11Texture2D* t2 = nullptr;
     release(tex->srv);
     release(tex->res);
-    if (FAILED(g_dev->CreateTexture2D(&td, sd, &t2))) {
-        LOGW("Texture %08X %ux%u format %u could not be created", t.base_address, t.width, t.height, uint32_t(t.format));
+    if (FAILED(g_dev->CreateTexture2D(&td, sd.data(), &t2))) {
+        LOGW("Texture %08X %ux%u format %u levels %u could not be created", t.base_address, t.width, t.height,
+             uint32_t(t.format), nlev);
         return g_dummy[decl_dim];
     }
     tex->res = t2;
     g_dev->CreateShaderResourceView(t2, nullptr, &tex->srv);
     g_stats.textures++;
+    if (nlev > 1) g_stats.mipped_textures++;
     return tex->srv ? tex->srv : g_dummy[decl_dim];
 }
 
@@ -597,9 +711,14 @@ ID3D11ShaderResourceView* get_texture(const TextureFetch& t, uint32_t decl_dim, 
 std::unordered_map<uint32_t, ID3D11SamplerState*> g_samplers;
 ID3D11SamplerState* get_sampler(const TextureFetch& t) {
     const uint32_t aniso = std::clamp(cfg::get().anisotropy, 1, 16);
-    const uint32_t key = uint32_t(t.clamp[0]) | (uint32_t(t.clamp[1]) << 3) | (uint32_t(t.clamp[2]) << 6) |
+    uint32_t key = uint32_t(t.clamp[0]) | (uint32_t(t.clamp[1]) << 3) | (uint32_t(t.clamp[2]) << 6) |
                          (uint32_t(t.mag_filter) << 9) | (uint32_t(t.min_filter) << 11) | (uint32_t(t.mip_filter) << 13) |
                          (t.border_color << 15) | (aniso << 17);
+    // levels the fetch allows: a base-map mip filter or a missing mip chain samples level 0 only; without a base
+    // level the chain starts at 1
+    const bool base_only = t.mip_filter == TextureFilter::BaseMap || !t.mip_address || !g_mips_enabled;
+    const uint32_t min_lod = base_only ? 0 : std::min<uint32_t>(std::max<uint32_t>(t.mip_min_level, t.base_address ? 0 : 1), 15);
+    key |= (min_lod << 22) | (uint32_t(base_only) << 26);
     auto it = g_samplers.find(key);
     if (it != g_samplers.end()) return it->second;
     auto addr = [](ClampMode m) {
@@ -628,7 +747,8 @@ ID3D11SamplerState* get_sampler(const TextureFetch& t) {
     const float bc = t.border_color == 1 ? 1.0f : 0.0f;
     sd.BorderColor[0] = sd.BorderColor[1] = sd.BorderColor[2] = bc;
     sd.BorderColor[3] = t.border_color == 1 ? 1.0f : 0.0f;
-    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    sd.MinLOD = float(min_lod);
+    sd.MaxLOD = base_only ? 0.0f : D3D11_FLOAT32_MAX;
     ID3D11SamplerState* s = nullptr;
     g_dev->CreateSamplerState(&sd, &s);
     g_samplers[key] = s;
@@ -2075,9 +2195,9 @@ void swap(uint32_t frontbuffer_phys, const uint32_t* fetch) {
     if (GetTickCount64() - last_log > 4000) {
         last_log = GetTickCount64();
         LOGI("Renderer: frame %llu, %llu draws, skipped %llu (mode %llu shader %llu pitch %llu target %llu prim %llu), %llu resolves, "
-             "%llu shaders (%llu failed), %llu texture uploads",
+             "%llu shaders (%llu failed), %llu texture uploads (%llu with mips)",
              g_frame, g_stats.draws_submitted, g_stats.draws_skipped, g_skip[0], g_skip[1], g_skip[2], g_skip[3], g_skip[4],
-             g_stats.resolves, g_stats.shaders, g_stats.shader_failures, g_stats.textures);
+             g_stats.resolves, g_stats.shaders, g_stats.shader_failures, g_stats.textures, g_stats.mipped_textures);
         LOGI("Renderer time: draw %.0f ms (%llu), texture upload path %.0f ms (%llu), resolve %.0f ms, swap %.0f ms, "
              "%u resolve targets created",
              g_prof[0], g_prof_count[0], g_prof[1], g_prof_count[1], g_prof[2], g_prof[3], g_rtarget_creates);

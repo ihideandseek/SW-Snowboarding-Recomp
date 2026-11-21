@@ -19,7 +19,7 @@ disc images and extracted files out of git.
 | Window, D3D11 presenter, in-game settings overlay | Done |
 | Launcher (setup, settings, play) | Done |
 | GPU command processor (PM4 ring, indirect buffers, predicated tiling, scratch write-back, fences, CPU callbacks, XPS kicks, vblank) | Done |
-| Xenos renderer on Direct3D 11 (shader microcode → HLSL, vertex fetch, textures, EDRAM render targets, GPU resolves, front buffer) | **Working:** menus and cutscenes render at 60 fps. Gameplay renders and plays at 30 fps, the game's own rate. Missing: texture mip levels, 3D/array textures, point sprites, gamma-correct EDRAM formats. Some translucent volumes near the start area show a salmon tint. |
+| Xenos renderer on Direct3D 11 (shader microcode → HLSL, vertex fetch, textures, EDRAM render targets, GPU resolves, front buffer) | **Working:** menus and cutscenes render at 60 fps. Gameplay renders and plays at 30 fps, the game's own rate. Textures load their full mip chain, including packed mip tails. Missing: 3D/array textures, point sprites, gamma-correct EDRAM formats. Some translucent volumes near the start area show a salmon tint. |
 | **XMA audio decoding** | **Not started.** XMA contexts output silence; software-mixed audio is routed to XAudio2. |
 | Online / system link | Out of scope (offline stubs) |
 
@@ -134,6 +134,7 @@ Linux Ghidra lane or any other PowerPC disassembler.
   The frame number is in the periodic `Renderer: frame N` log line.
 - `SWSBR_DUMP_SHADERS=1` writes each translated shader's microcode and HLSL to `shader_cache\`.
 - `SWSBR_RLOG=1` logs every new texture, EDRAM target and resolve layout.
+- `SWSBR_NO_MIPS=1` uploads only the base level of each texture, to compare against mipmapped rendering.
 - `SWSBR_CPU_RESOLVE=1` resolves through the CPU into guest memory instead of keeping resolves on the GPU.
 - `SWSBR_XTRACE=1` logs XAM content/device/notification calls and file operations on save content (with a
   guest backtrace for reads).
@@ -183,6 +184,10 @@ Hardware details the runtime reproduces, found during bring-up:
 - PM4 `0x59` is `EVENT_WRITE_CFL` and `0x5A` is `EVENT_WRITE_EXT`. D3D's predicated tiling reads the extents
   written by `EVENT_WRITE_EXT` (x/y in 8-pixel units, z 0..1) in a GPU interrupt callback and patches each draw's
   bin mask for the following tiles. Without extents, draws stay in the first tile only.
+- Texture mip levels: level 0 is at the fetch's base address, levels 1+ at its mip address. Each mip level's
+  pitch and height come from the base size rounded up to a power of two (then shifted), aligned to 32x32-block
+  tiles. With packed mips, every level whose shorter side is 16 texels or less shares one tile-aligned tail;
+  each level sits at a fixed block offset inside it (ported from Xenia's `GetPackedMipOffset`).
 - Depth resolves use a `k_8_8_8_8` destination but are sampled as `k_24_8(_FLOAT)`, so the runtime keeps them as
   float depth. Tiled resolves can fill a texture whose first tile's copy is shorter than the whole texture, so
   resolve targets grow when a texture fetch asks for more rows.
@@ -207,8 +212,7 @@ and tiling formulas follow the documentation in [Xenia](https://github.com/xenia
 
 ## Roadmap
 
-1. **Renderer completion.** Texture mip levels and packed mips, 3D and array textures, point sprites, the
-   salmon tint on translucent volumes,
+1. **Renderer completion.** 3D and array textures, point sprites, the salmon tint on translucent volumes,
    gamma-correct EDRAM formats, depth bias. After that the render-scale and MSAA settings can take effect.
 2. **XMA decoding** for music and streamed sounds (`Data360_StreamedSounds*.forge`).
 3. Function overrides for hot paths (memcpy/memset, critical sections) and frame pacing.

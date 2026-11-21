@@ -32,7 +32,7 @@ void swap(uint32_t frontbuffer_phys, const uint32_t* fetch /* 6 dwords, host ord
 ID3D11ShaderResourceView* frontbuffer(uint32_t* width, uint32_t* height);
 
 struct Stats {
-    uint64_t draws_submitted, draws_skipped, resolves, shaders, shader_failures, textures;
+    uint64_t draws_submitted, draws_skipped, resolves, shaders, shader_failures, textures, mipped_textures;
 };
 Stats stats();
 

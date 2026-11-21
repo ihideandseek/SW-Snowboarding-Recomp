@@ -5,7 +5,8 @@
   1. extracts the game partition from the disc image into .\game (skipped if already there)
   2. unpacks default.xex (decrypt + decompress) into build\xex
   3. statically recompiles the PowerPC code into C++ (build\generated)
-  4. configures and builds the runtime + launcher with MSVC/CMake/Ninja (build\cmake\bin)
+  4. downloads FFmpeg (LGPL shared build, for XMA audio) into build\ffmpeg if missing, then configures and
+     builds the runtime + launcher with MSVC/CMake/Ninja (build\cmake\bin)
 
 .EXAMPLE
   .\build.ps1                       # full build, image auto-detected next to the script
@@ -78,7 +79,10 @@ if (-not $SkipRecomp) {
 }
 if (-not (Test-Path res\swsbr.ico)) { & $python tools\make_icon.py res\swsbr.ico }
 
-# 4. native build
+# 4. native build (FFmpeg's LGPL DLLs provide XMA audio decoding; without them the game runs silent)
+if (-not (Test-Path build\ffmpeg\include\libavcodec\avcodec.h)) {
+    try { & (Join-Path $PSScriptRoot "tools\fetch_ffmpeg.ps1") } catch { Write-Warning "FFmpeg download failed: $_ (XMA audio will be silent)" }
+}
 Import-VsEnv
 Write-Host "== Configuring"
 cmake -S . -B build\cmake -G Ninja "-DCMAKE_BUILD_TYPE=$Config"

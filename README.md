@@ -20,7 +20,7 @@ disc images and extracted files out of git.
 | Launcher (setup, settings, play) | Done |
 | GPU command processor (PM4 ring, indirect buffers, predicated tiling, scratch write-back, fences, CPU callbacks, XPS kicks, vblank) | Done |
 | Xenos renderer on Direct3D 11 (shader microcode → HLSL, vertex fetch, textures, EDRAM render targets, GPU resolves, front buffer) | **Working:** menus and cutscenes render at 60 fps. Gameplay renders and plays at 30 fps, the game's own rate. Textures load their full mip chain, including packed mip tails. Missing: 3D/array textures, point sprites, gamma-correct EDRAM formats. The orange translucent walls near the start (VS `DD78812E8ACD8610` / PS `AC52CC356C44687F`) are the opening tutorial's area markers and match the console. |
-| **XMA audio decoding** | **Not started.** XMA contexts output silence; software-mixed audio is routed to XAudio2. |
+| XMA audio decoding | **Working:** music and sound effects decode through FFmpeg's WMA Pro decoder (see the hardware notes); the game's own mix plays through XAudio2. |
 | Online / system link | Out of scope (offline stubs) |
 
 The game logic runs as recompiled native code. On boot the recompiled CRT and engine start 20 worker
@@ -141,6 +141,10 @@ Linux Ghidra lane or any other PowerPC disassembler.
   fetch constant the pixel shader uses, and write each texture's raw base level to `capture/tex_*.bin`.
 - `SWSBR_NO_MIPS=1` uploads only the base level of each texture, to compare against mipmapped rendering.
 - `SWSBR_CPU_RESOLVE=1` resolves through the CPU into guest memory instead of keeping resolves on the GPU.
+- `SWSBR_XMALOG=1` logs XMA kernel calls (with the caller's address) and every enabled context's registers
+  every 10 s, and writes the first 64 packets of each context and their decoded samples to
+  `build\cmake\bin\xma_<context>.bin/.pcm`.
+- `SWSBR_FTRACE=<text>` logs opens and reads of files whose path contains `<text>` (for example `Streamed`).
 - `SWSBR_XTRACE=1` logs XAM content/device/notification calls and file operations on save content (with a
   guest backtrace for reads).
 - `SWSBR_INPUT_SCRIPT="28:start,40:a,48:start,70:a,104:lup:12"` presses virtual pad buttons (`a b x y start back
@@ -192,6 +196,18 @@ Hardware details the runtime reproduces, found during bring-up:
 - The orange walls near the start are the opening tutorial's area markers (confirmed against the console), not
   a decoding error: their texture is a solid orange DXT1 (endpoints `B160`/`A940`, the HUD's orange), vertex colour is white with alpha 0 at the top and 0.75 at
   the ground, and the blend is ordinary source-alpha. Occlusion results don't affect them.
+- XMA contexts are 64-byte hardware structures that the title's XAudio code reads and writes directly (the
+  kernel only exports helpers such as `XMAIsInputBuffer0Valid`), so the runtime keeps Xenia's documented
+  layout and updates fields with atomic read-modify-writes. Input buffers are 2 KB packets (header: frame
+  count, bit offset of the first frame, metadata, packet skip); the output is a ring of 256-byte blocks of
+  16-bit big-endian PCM.
+- The title's XMA voice (`sub_82EC12C8`) stops submitting input while samples submitted minus samples played
+  is 3840 or more. FFmpeg's `xma2` decoder holds 4096 samples back until end of stream, which deadlocks the
+  music after two packets. XMA is WMA Pro with fixed parameters (decode flags `0x10D6`, 512-sample frames,
+  15-bit frame length prefixes), so the runtime cuts the frames out of the XMA packets itself (joining
+  frames that span packets) and sends each one to FFmpeg's plain `wmapro` decoder as its own packet. Output
+  matches the `xma2` decoder's to within one LSB.
+- The 6-bit field at the start of an XMA packet header is not the number of frames in the packet.
 - Texture mip levels: level 0 is at the fetch's base address, levels 1+ at its mip address. Each mip level's
   pitch and height come from the base size rounded up to a power of two (then shifted), aligned to 32x32-block
   tiles. With packed mips, every level whose shorter side is 16 texels or less shares one tile-aligned tail;
@@ -214,15 +230,24 @@ fetches read a raw buffer holding the fetch-constant ranges for the draw, with t
 - **Textures:** other textures are untiled, endian-swapped and uploaded on the CPU. Their content is
   re-validated by hash once per frame.
 
+### Audio
+
+`runtime/src/kernel/kernel_audio.cpp` runs the XAudio render driver (the game mixes in software and submits
+256-sample 5.1 frames, downmixed to stereo for XAudio2) and an XMA decoder thread that services enabled
+contexts every 2 ms. Decoding uses FFmpeg (LGPL-2.1, shared build from
+[BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)). `build.ps1` downloads it into `build\ffmpeg`
+through `tools\fetch_ffmpeg.ps1`; CMake copies `avcodec`, `avutil` and `swresample` next to `SWSBR.exe`,
+together with FFmpeg's licence. The DLLs are delay-loaded, so the game runs without them, silently.
+
 Compiled shaders are cached in `build\cmake\bin\shader_cache\`. The microcode encoding, register layouts
 and tiling formulas follow the documentation in [Xenia](https://github.com/xenia-project/xenia)
 (BSD-3-Clause); the code here is a separate implementation.
 
 ## Roadmap
 
-1. **Renderer completion.** 3D and array textures, point sprites,
-   gamma-correct EDRAM formats, depth bias. After that the render-scale and MSAA settings can take effect.
-2. **XMA decoding** for music and streamed sounds (`Data360_StreamedSounds*.forge`).
+1. **Renderer completion.** Gamma-correct EDRAM formats, depth bias. After that the render-scale and MSAA
+   settings can take effect. (3D/array textures and point sprites are not used by the game.)
+2. **Audio polish:** XMA loop points inside a buffer are handled per packet, not per frame.
 3. Function overrides for hot paths (memcpy/memset, critical sections) and frame pacing.
 
 ## Layout

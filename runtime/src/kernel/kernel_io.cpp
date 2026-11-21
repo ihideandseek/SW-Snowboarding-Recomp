@@ -128,7 +128,16 @@ struct FileObject : Object {
     bool listed = false;
 };
 
-static bool traced(const FileObject* f) { return g_xtrace && f && f->path.find(L"\content") != std::wstring::npos; }
+// SWSBR_FTRACE=<text> traces opens and I/O on files whose host path contains <text> (case-sensitive)
+static const std::wstring g_ftrace = [] {
+    wchar_t b[260];
+    const DWORD n = GetEnvironmentVariableW(L"SWSBR_FTRACE", b, 260);
+    return n && n < 260 ? std::wstring(b, n) : std::wstring();
+}();
+static bool ftraced(const std::wstring& path) { return !g_ftrace.empty() && path.find(g_ftrace) != std::wstring::npos; }
+static bool traced(const FileObject* f) {
+    return f && ((g_xtrace && f->path.find(L"\content") != std::wstring::npos) || ftraced(f->path));
+}
 
 static std::wstring path_of_handle(uint32_t h) {
     auto f = std::dynamic_pointer_cast<FileObject>(get_handle(h));
@@ -242,7 +251,7 @@ static uint32_t open_file(uint32_t handle_ptr, uint32_t access, uint32_t obj_att
         }
     }
     LOGT("open '%s' -> %ls", guest.c_str(), path.c_str());
-    XTRACE("XT open '%s' -> %ls (options %X)", guest.c_str(), path.c_str(), options);
+    if (g_xtrace || ftraced(path)) LOGI("XT open '%s' -> %ls (options %X)", guest.c_str(), path.c_str(), options);
     mem::w32(handle_ptr, add_handle(f));
     set_io_status(iosb, X_STATUS_SUCCESS, info);
     return X_STATUS_SUCCESS;
@@ -297,7 +306,7 @@ KFUNC(NtReadFile) {
             n += snprintf(bt + n, sizeof(bt) - n, " %08X", mem::r32(next - 8));
             sp = next;
         }
-        XTRACE("XT read %ls off %llu len %u -> %u st %X lr %08llX bt%s", f->path.c_str(), off, len, got, st,
+        LOGI("XT read %ls off %llu len %u -> %u st %X lr %08llX bt%s", f->path.c_str(), off, len, got, st,
                uint64_t(ctx.lr), bt);
     }
     set_io_status(iosb, st, got);
@@ -346,7 +355,7 @@ KFUNC(NtWriteFile) {
     DWORD put = 0;
     WriteFile(f->h, mem::host(buf), len, &put, &ov);
     f->position = off + put;
-    if (traced(f.get())) XTRACE("XT write %ls off %llu len %u -> %u", f->path.c_str(), off, len, put);
+    if (traced(f.get())) LOGI("XT write %ls off %llu len %u -> %u", f->path.c_str(), off, len, put);
     set_io_status(iosb, X_STATUS_SUCCESS, put);
     signal_event(arg(ctx, 1));
     ret(ctx, f->async ? X_STATUS_PENDING : X_STATUS_SUCCESS);
@@ -371,7 +380,7 @@ KFUNC(NtQueryInformationFile) {
         size = uint64_t(li.QuadPart);
     }
     uint32_t written = 0;
-    if (traced(f.get())) XTRACE("XT query info %ls class %u size %llu", f->path.c_str(), cls, size);
+    if (traced(f.get())) LOGI("XT query info %ls class %u size %llu", f->path.c_str(), cls, size);
     switch (cls) {
         case 4: {  // FileBasicInformation
             WIN32_FILE_ATTRIBUTE_DATA d;
@@ -427,7 +436,7 @@ KFUNC(NtSetInformationFile) {
     auto f = get_as<FileObject>(arg(ctx, 0));
     const uint32_t iosb = arg(ctx, 1), in = arg(ctx, 2), cls = arg(ctx, 4);
     if (!f) return ret(ctx, X_STATUS_INVALID_HANDLE);
-    if (traced(f.get())) XTRACE("XT set info %ls class %u value %llu", f->path.c_str(), cls, mem::r64(in));
+    if (traced(f.get())) LOGI("XT set info %ls class %u value %llu", f->path.c_str(), cls, mem::r64(in));
     switch (cls) {
         case 14:  // position
             f->position = mem::r64(in);
@@ -480,7 +489,7 @@ KFUNC(NtQueryDirectoryFile) {
     const uint32_t iosb = arg(ctx, 4), out = arg(ctx, 5), len = arg(ctx, 6), pat_ptr = arg(ctx, 7);
     const uint32_t restart = mem::r32(ctx.r[1].u32 + 0x54);
     if (!f || !f->is_dir) return ret(ctx, X_STATUS_INVALID_HANDLE);
-    if (traced(f.get())) XTRACE("XT query dir %ls pattern %s restart %u", f->path.c_str(), pat_ptr ? ansi_string(pat_ptr).c_str() : "*", restart);
+    if (traced(f.get())) LOGI("XT query dir %ls pattern %s restart %u", f->path.c_str(), pat_ptr ? ansi_string(pat_ptr).c_str() : "*", restart);
     if (!f->listed || restart) {
         f->entries.clear();
         f->next_entry = 0;
@@ -536,7 +545,7 @@ KFUNC(NtQueryVolumeInformationFile) {
     const uint32_t iosb = arg(ctx, 1), out = arg(ctx, 2), cls = arg(ctx, 4);
     {
         auto vf = get_as<FileObject>(arg(ctx, 0));
-        if (traced(vf.get())) XTRACE("XT query volume %ls class %u", vf->path.c_str(), cls);
+        if (traced(vf.get())) LOGI("XT query volume %ls class %u", vf->path.c_str(), cls);
     }
     switch (cls) {
         case 1:  // FileFsVolumeInformation

@@ -1942,6 +1942,10 @@ void draw(const uint32_t* regs, uint32_t prim, uint32_t count, const IndexInfo& 
         if (rt) dsv = rt->dsv;
     }
     if (!rt_mask && !dsv) {
+        if (log_once(0x7000000000ull ^ (uint64_t(color_mask) << 32) ^ (uint64_t(dc) << 8) ^ uint32_t(mode) ^
+                     (psh ? psh->info.color_exports << 4 : 0)))
+            LOGI("Draw skipped (no target): mode %u color mask %08X exports %X ci %08X dc %08X di %08X", uint32_t(mode),
+                 color_mask, psh ? psh->info.color_exports : 0, regs[RB_COLOR_INFO], dc, regs[RB_DEPTH_INFO]);
         g_stats.draws_skipped++, g_skip[3]++;
         if (g_verbose && log_once(0x200000000ull ^ (vs->hash * 31 + (psh ? psh->hash : 0)) ^ color_mask ^ (uint64_t(dc) << 20)))
             LOGI("Renderer: draw without targets: mode %u vs %016llX ps %016llX exports %X color mask %X depthctl %08X "

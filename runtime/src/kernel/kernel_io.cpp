@@ -1,5 +1,6 @@
 // Virtual file system (guest device paths -> host folders) and Nt*File exports.
 #include "kernel.h"
+bool dbg_pages_traced();  // debug.cpp
 #include "../config.h"
 
 #include <algorithm>
@@ -288,7 +289,14 @@ KFUNC(NtReadFile) {
     ov.Offset = DWORD(off);
     ov.OffsetHigh = DWORD(off >> 32);
     DWORD got = 0;
-    const BOOL ok = ReadFile(f->h, mem::host(buf), len, &got, &ov);
+    BOOL ok;
+    if (dbg_pages_traced()) {  // the write-watch page tracer protects guest pages: read through a bounce buffer
+        std::vector<uint8_t> tmp(len);
+        ok = ReadFile(f->h, tmp.data(), len, &got, &ov);
+        if (got) memcpy(mem::host(buf), tmp.data(), got);
+    } else {
+        ok = ReadFile(f->h, mem::host(buf), len, &got, &ov);
+    }
     if (!ok && GetLastError() != ERROR_HANDLE_EOF) {
         set_io_status(iosb, X_STATUS_UNSUCCESSFUL, 0);
         return ret(ctx, X_STATUS_UNSUCCESSFUL);
@@ -330,7 +338,13 @@ KFUNC(NtReadFileScatter) {
         ov.Offset = DWORD(off + total);
         ov.OffsetHigh = DWORD((off + total) >> 32);
         DWORD got = 0;
-        ReadFile(f->h, mem::host(addr), n, &got, &ov);
+        if (dbg_pages_traced()) {
+            uint8_t tmp[0x1000];
+            ReadFile(f->h, tmp, n, &got, &ov);
+            if (got) memcpy(mem::host(addr), tmp, got);
+        } else {
+            ReadFile(f->h, mem::host(addr), n, &got, &ov);
+        }
         total += got;
         if (got < n) break;
     }

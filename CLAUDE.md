@@ -24,19 +24,33 @@ architecture, hardware findings and debugging aids. Read only the parts you need
   per-draw render targets go to `capture\*.bmp`, and the log gets `CAP draw` lines with pipeline stats,
   vertex words in hex, texture fetch constants and raw texture dumps (`capture/tex_*.bin`).
 - Other aids: `SWSBR_RLOG`, `SWSBR_XTRACE`, `SWSBR_BINLOG=<s>`, `SWSBR_DUMP_SHADERS`, `SWSBR_SAMPLE`
-  (thread stacks), `SWSBR_CPU_RESOLVE`, `SWSBR_NO_MIPS`, `SWSBR_DEBUG_PS`, `SWSBR_ZPD_SAMPLES`, `SWSBR_XMALOG`,
+  (thread stacks), `SWSBR_CPU_RESOLVE`, `SWSBR_NO_MIPS`, `SWSBR_DEBUG_PS`, `SWSBR_ZPD_SAMPLES`, `SWSBR_XMALOG`, `SWSBR_RENDER_SCALE`,
   `SWSBR_FTRACE=<path text>`. Crashes log a resolved host stack of `sub_XXXXXXXX` names, and
   `python tools/recomp/disasm.py build/xex 0xADDR` disassembles one of those functions.
 
 ## Status (end of last session)
-- Playable: menus and cutscenes at 60 fps, gameplay at 30 fps (the game's own rate), saves load and write.
+- Playable: menus and cutscenes at 60 fps, gameplay 45-60 fps on the discrete GPU (about 28 on the Intel iGPU,
+  which the runtime used before it asked for the high-performance adapter), saves load and write.
 - Texture mips (with packed tails) are done; `SWSBR_NO_MIPS=1` turns them off for comparison.
 - The orange/salmon walls near the start area (VS DD78812E8ACD8610, PS AC52CC356C44687F) are the opening
   tutorial's area markers: game data (solid orange texture, white vertex colour with an alpha gradient), confirmed
   by the user against the console. Not a bug; README has details.
 - XMA audio works (FFmpeg wmapro, frames cut out of XMA packets; README has the details). FFmpeg lives in
   build\ffmpeg (tools\fetch_ffmpeg.ps1). The game uses no 3D/array textures or point sprites.
-- Next steps: gamma-correct EDRAM formats, depth bias, render scale/MSAA, hot-path overrides.
+- Render scale works (launcher setting or `SWSBR_RENDER_SCALE`). The game uses no gamma EDRAM formats and no
+  depth bias (surveyed boot to gameplay); host MSAA is pointless because the game already renders at 2x MSAA.
+- Top bug: the rider is missing (inventory screen shows only the board) and is a ball during tricks; the
+  background flashes. The skinning shaders (VS 62BB8BB1.., BAAC425A.., 307FC9B6..) and GPU side check out: bones
+  are 4 registers each from c4, bone 0 (c4-c7) gets the object world matrix and renders right (the board), but
+  c8 and up hold stale constants from other draws, so multi-bone vertices explode. No bone palette upload was
+  seen: D3D flushes constants from its shadow copy with sub_821E46E0 (type-0 packets), and watching the heap
+  block that holds the camera constants (c0 row found near 0x410E2FA0, shifts per run) showed only camera/world
+  writers (sub_82643A30 via sub_82643578, sub_82692F68). Next: find D3D's real VS constant shadow (search the
+  device at r3=0x40043880 for the c0 row), watch its c8+ slots, and work out why the skinned path never uploads
+  the palette (a skipped branch or a missing animation update). Tools: `SWSBR_WATCH*`, `SWSBR_CONSTLOG`,
+  capture `vsc_*.bin` dumps (README).
+- Then: on-demand EDRAM target height, XMA per-frame loops, hot-path overrides.
+- `SWSBR_DEFAULT_GPU=1` keeps Windows' default adapter. Timings over Remote Desktop are unreliable.
 - Reference for Xenos behaviour: the Xenia source (BSD-3). Fetch raw files from
   raw.githubusercontent.com/xenia-project/xenia/master/src/xenia/gpu/... with curl instead of reading the
   whole tree.

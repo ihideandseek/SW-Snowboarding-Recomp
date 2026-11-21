@@ -77,8 +77,20 @@ constexpr uint32_t REG_SCRATCH_UMSK = 0x01DC;
 constexpr uint32_t REG_SCRATCH_ADDR = 0x01DD;
 constexpr uint32_t REG_SCRATCH_REG0 = 0x0578;
 
+// SWSBR_CONSTLOG: logs which packet writes vertex shader constant c4 (the first bone register), once per kind
+uint32_t g_cur_packet = 0;  // 0x100 | type-3 opcode, or 0 for type 0
+const bool g_constlog = GetEnvironmentVariableW(L"SWSBR_CONSTLOG", nullptr, 0) != 0;
+
 void write_register(uint32_t index, uint32_t value) {
     if (index >= kRegCount) return;
+    if (g_constlog && index == 0x4010) {
+        static uint32_t seen[4] = {};
+        const uint32_t k = g_cur_packet & 0x7F;
+        if (!(seen[k >> 5] & (1u << (k & 31)))) {
+            seen[k >> 5] |= 1u << (k & 31);
+            LOGI("CONST c4 written by %s %02X (value %08X)", g_cur_packet ? "type-3 op" : "type-0", k, value);
+        }
+    }
     g_regs[index] = value;
     // scratch registers are mirrored to memory when enabled in SCRATCH_UMSK; D3D uses this for
     // CPU callbacks and fences that the command stream itself waits on
@@ -170,6 +182,7 @@ namespace {
 void execute_type3(Reader& r, uint32_t header, int depth) {
     const uint32_t op = (header >> 8) & 0x7F;
     const uint32_t count = ((header >> 16) & 0x3FFF) + 1;
+    g_cur_packet = 0x100 | op;
     const uint32_t start = r.pos;
     const bool is_draw = op == 0x22 || op == 0x36;
     if (g_binlog) g_op_hist[op]++;
@@ -493,6 +506,7 @@ void execute(Reader& r, uint32_t end_pos, int depth) {
         const uint32_t h = r.read();
         switch (h >> 30) {
             case 0: {  // type 0: register writes
+                g_cur_packet = 0;
                 const uint32_t base = h & 0x7FFF;
                 const uint32_t count = ((h >> 16) & 0x3FFF) + 1;
                 const bool one_reg = h & 0x8000;

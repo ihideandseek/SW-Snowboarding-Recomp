@@ -6,7 +6,7 @@
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
-#include <dxgi1_3.h>
+#include <dxgi1_6.h>
 #include <Xinput.h>
 #include <algorithm>
 #include <atomic>
@@ -18,6 +18,12 @@
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3dcompiler.lib")
+
+// Hybrid-graphics laptops: ask the NVIDIA and AMD drivers for the discrete GPU.
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
 
 namespace kernel {
 void audio_set_volume(float v);
@@ -207,13 +213,34 @@ void create_rtv() {
 
 bool init_d3d() {
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 1, D3D11_SDK_VERSION, &g_dev, nullptr, &g_ctx)))
+    // prefer the high-performance GPU (the discrete one on hybrid laptops); fall back to the default adapter
+    IDXGIFactory6* f6 = nullptr;
+    IDXGIAdapter1* preferred = nullptr;
+    // SWSBR_DEFAULT_GPU=1 keeps Windows' default adapter (for comparisons, or Remote Desktop sessions)
+    if (!GetEnvironmentVariableW(L"SWSBR_DEFAULT_GPU", nullptr, 0) &&
+        SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory6), (void**)&f6))) {
+        f6->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, __uuidof(IDXGIAdapter1), (void**)&preferred);
+        f6->Release();
+    }
+    HRESULT created = E_FAIL;
+    if (preferred) {
+        created = D3D11CreateDevice(preferred, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, levels, 1, D3D11_SDK_VERSION, &g_dev,
+                                    nullptr, &g_ctx);
+        preferred->Release();
+    }
+    if (FAILED(created) &&
+        FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 1, D3D11_SDK_VERSION, &g_dev, nullptr, &g_ctx)))
         return false;
     IDXGIDevice* dxdev = nullptr;
     IDXGIAdapter* adapter = nullptr;
     IDXGIFactory2* factory = nullptr;
     g_dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxdev);
     dxdev->GetAdapter(&adapter);
+    {
+        DXGI_ADAPTER_DESC ad = {};
+        adapter->GetDesc(&ad);
+        LOGI("Display: GPU %ls (%llu MB)", ad.Description, uint64_t(ad.DedicatedVideoMemory >> 20));
+    }
     adapter->GetParent(__uuidof(IDXGIFactory2), (void**)&factory);
     DXGI_SWAP_CHAIN_DESC1 sd = {};
     sd.Width = g_width;

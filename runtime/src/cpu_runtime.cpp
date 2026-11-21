@@ -135,6 +135,12 @@ float ppc_half_to_float(uint16_t h) {
 // --- vpkd3d128 / vupkd3d128 -------------------------------------------------------------------
 static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 static float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+// true the first time an unhandled pack (key 0..7) or unpack (key 0x100 | type) type is seen
+static bool unhandled_d3d_type(int key) {
+    static std::atomic<uint32_t> seen{0};
+    const uint32_t mask = 1u << ((key & 7) + ((key >> 8) & 1) * 8);
+    return !(seen.fetch_or(mask) & mask);
+}
 
 PPCVRegister vupkd3d128(const PPCVRegister& b, int type) {
     PPCVRegister r = {};
@@ -178,7 +184,19 @@ PPCVRegister vupkd3d128(const PPCVRegister& b, int type) {
             GF32(r, 2) = ppc_half_to_float(uint16_t(w3 >> 16));
             GF32(r, 3) = ppc_half_to_float(uint16_t(w3));
             break;
+        case 6: {  // NORMPACKED64 (4:20:20:20): x bits 0-19, y 20-39, z 40-59, w 60-63 of the 64-bit z:w pair
+            const uint64_t v = (uint64_t(w2) << 32) | w3;
+            auto s20 = [](uint64_t x) { return int32_t(uint32_t(x & 0xFFFFF) << 12) >> 12; };
+            G32(r, 0) = 0x40400000 + s20(v);
+            G32(r, 1) = 0x40400000 + s20(v >> 20);
+            G32(r, 2) = 0x40400000 + s20(v >> 40);
+            G32(r, 3) = 0x3F800000 + uint32_t(v >> 60);
+            for (int i = 0; i < 3; i++)  // -2^19 has no positive counterpart: the hardware returns a NaN
+                if (G32(r, i) == 0x40380000) G32(r, i) = 0x7FC00000;
+            break;
+        }
         default:
+            if (unhandled_d3d_type(0x100 | type)) LOGW("vupkd3d128: unhandled type %d", type);
             r = b;
             break;
     }
@@ -229,7 +247,19 @@ PPCVRegister vpkd3d128(const PPCVRegister& d, const PPCVRegister& b, int type, i
             packed[0] = (uint32_t(ppc_float_to_half(GF32(b, 0))) << 16) | ppc_float_to_half(GF32(b, 1));
             packed[1] = (uint32_t(ppc_float_to_half(GF32(b, 2))) << 16) | ppc_float_to_half(GF32(b, 3));
             break;
+        case 6: {  // NORMPACKED64 (4:20:20:20), saturated; w is taken relative to 3.0 like Xenia's packer
+            words = 2;
+            const float lo = u2f(0x40380001), hi = u2f(0x4047FFFF);
+            const uint64_t x = clamp_bits(GF32(b, 0), lo, hi) & 0xFFFFF, y = clamp_bits(GF32(b, 1), lo, hi) & 0xFFFFF;
+            const uint64_t z = clamp_bits(GF32(b, 2), lo, hi) & 0xFFFFF;
+            const uint64_t w = clamp_bits(GF32(b, 3), 3.0f, u2f(0x4040000F)) & 0xF;
+            const uint64_t v = x | (y << 20) | (z << 40) | (w << 60);
+            packed[0] = uint32_t(v >> 32);
+            packed[1] = uint32_t(v);
+            break;
+        }
         default:
+            if (unhandled_d3d_type(type)) LOGW("vpkd3d128: unhandled type %d", type);
             return d;
     }
     // the packed result occupies guest element 3 (32-bit) or elements 2..3 (64-bit)

@@ -19,7 +19,7 @@ disc images and extracted files out of git.
 | Window, D3D11 presenter, in-game settings overlay | Done |
 | Launcher (setup, settings, play) | Done |
 | GPU command processor (PM4 ring, indirect buffers, predicated tiling, scratch write-back, fences, CPU callbacks, XPS kicks, vblank) | Done |
-| Xenos renderer on Direct3D 11 (shader microcode → HLSL, vertex fetch, textures, EDRAM render targets, GPU resolves, front buffer) | **Working:** menus and cutscenes render at 60 fps. Gameplay renders and plays at 30 fps, the game's own rate. Textures load their full mip chain, including packed mip tails. Missing: 3D/array textures, point sprites, gamma-correct EDRAM formats. The orange translucent walls near the start (VS `DD78812E8ACD8610` / PS `AC52CC356C44687F`) are the opening tutorial's area markers and match the console. |
+| Xenos renderer on Direct3D 11 (shader microcode → HLSL, vertex fetch, textures, EDRAM render targets, GPU resolves, front buffer) | **Working:** menus and cutscenes render at 60 fps; gameplay runs at 45-60 fps on a discrete GPU (about 28 on an integrated one). Textures load their full mip chain, including packed mip tails. Render scale (50-400%) works. The game uses no 3D/array textures, point sprites, gamma EDRAM formats or depth bias. The orange translucent walls near the start (VS `DD78812E8ACD8610` / PS `AC52CC356C44687F`) are the opening tutorial's area markers and match the console. |
 | XMA audio decoding | **Working:** music and sound effects decode through FFmpeg's WMA Pro decoder (see the hardware notes); the game's own mix plays through XAudio2. |
 | Online / system link | Out of scope (offline stubs) |
 
@@ -28,8 +28,8 @@ threads, Direct3D initialises the GPU ring buffer, the Bink and audio threads st
 submits frames at 60 Hz through the emulated command processor, which hands draws to the Direct3D 11 renderer.
 
 **Current boot frontier.** The game is playable. Start loads the save, and the rider and inventory menus lead
-into the first area. The world, the rider, tricks and scoring, and the HUD all render. Gameplay runs at 30 fps,
-the game's own rate. Menus and videos run at 60 fps.
+into the first area. The world, the rider, tricks and scoring, and the HUD all render. Menus and videos run
+at 60 fps; gameplay frame rate depends on the GPU.
 
 ## Requirements
 
@@ -75,8 +75,10 @@ Settings are stored in `swsbr.ini` next to the executables. Saves go to `userdat
 ### Settings
 
 - **Display:** display mode (windowed / borderless / fullscreen), resolution, V-Sync, frame-rate limit,
-  internal resolution, MSAA, anisotropic filtering, aspect ratio, brightness, FPS counter. The internal
-  resolution, MSAA, anisotropy and aspect options are saved but have no effect until the renderer exists.
+  internal resolution, MSAA, anisotropic filtering, aspect ratio, brightness, FPS counter. Internal
+  resolution scales every render target (200% renders 2560x1440). The MSAA option has no effect: the game
+  already renders its scene with 2x MSAA, which the renderer reproduces as supersampling.
+  The runtime asks Windows for the high-performance GPU, so hybrid laptops render on the discrete GPU.
 - **Audio:** master volume, mute when unfocused
 - **Controls:** vibration, stick dead zone, invert camera Y, keyboard controls
 - **Game:** language (en/de/fr/es/it, read by the game through `XGetLanguage`), skip intro videos
@@ -141,6 +143,18 @@ Linux Ghidra lane or any other PowerPC disassembler.
   fetch constant the pixel shader uses, and write each texture's raw base level to `capture/tex_*.bin`.
 - `SWSBR_NO_MIPS=1` uploads only the base level of each texture, to compare against mipmapped rendering.
 - `SWSBR_CPU_RESOLVE=1` resolves through the CPU into guest memory instead of keeping resolves on the GPU.
+- `SWSBR_RENDER_SCALE=<percent>` overrides the internal-resolution setting (50-400).
+- `SWSBR_DEFAULT_GPU=1` keeps Windows' default adapter instead of the high-performance GPU.
+- `SWSBR_WATCH=<guest addr>:<len>@<seconds>` makes that guest range read-only after the delay and logs the
+  recompiled call stack (and guest r3/r4/r5/lr) of each distinct writer, then lets the write through.
+  Physical addresses are protected in all three views. Extras: `SWSBR_WATCH_VALUE=<4 hex dwords>` logs only
+  writers of a 16-byte line with that value (and of the line 64 bytes after one); `SWSBR_WATCH_FOLLOW=<name>`
+  starts watching the source (guest r4) of a large heap copy made by that function;
+  `SWSBR_WATCH_PAGES=<addr>:<len>@<seconds>` records the first writers of every page in a range (file reads
+  go through a bounce buffer while it is active).
+- `SWSBR_CONSTLOG=1` logs which PM4 packet kind writes vertex shader constant c4.
+- Frame captures also write each draw's vertex shader constants to `capture/vsc_NNNN_<vs hash>.bin` and search
+  guest memory for the first draw's c4 row (and c0 row) to show where the CPU keeps them.
 - `SWSBR_XMALOG=1` logs XMA kernel calls (with the caller's address) and every enabled context's registers
   every 10 s, and writes the first 64 packets of each context and their decoded samples to
   `build\cmake\bin\xma_<context>.bin/.pcm`.
@@ -224,6 +238,10 @@ fetches read a raw buffer holding the fetch-constant ranges for the draw, with t
 `runtime/src/gpu/renderer.cpp` maps the register state onto Direct3D 11:
 
 - **Render targets:** EDRAM is emulated in sample space (see above).
+- **Render scale:** EDRAM targets, resolve targets and the front buffer are allocated at the scale; viewports,
+  scissors, clears and resolve rectangles are converted from guest pixels with `hs()`. Shaders still see guest
+  texture sizes, and the pixel position given to `ps_param_gen` is divided back to guest pixels. CPU resolves
+  pick one host texel per guest sample.
 - **Resolves:** these run on the GPU into "resolve targets", host textures that stand for the guest memory
   they cover. Later texture fetches of that memory and the front buffer sample them directly. Tiles resolved
   to base pointers offset by whole macro tiles land in the target that already covers that memory.
@@ -245,8 +263,8 @@ and tiling formulas follow the documentation in [Xenia](https://github.com/xenia
 
 ## Roadmap
 
-1. **Renderer completion.** Gamma-correct EDRAM formats, depth bias. After that the render-scale and MSAA
-   settings can take effect. (3D/array textures and point sprites are not used by the game.)
+1. **Renderer:** EDRAM targets are allocated at the full 2048-row EDRAM height although the game uses at most
+   720; sizing them on demand would cut VRAM use at high render scales (1.9 GB at 400%).
 2. **Audio polish:** XMA loop points inside a buffer are handled per packet, not per frame.
 3. Function overrides for hot paths (memcpy/memset, critical sections) and frame pacing.
 

@@ -74,7 +74,7 @@ cbuffer XeSys : register(b1) {
   float4 xe_ndc_scale;
   float4 xe_ndc_offset;
   int xe_base_index; int xe_param_gen; uint xe_alpha_func; float xe_alpha_ref;
-  uint xe_vte_flags; uint xe_color_exp_bias; uint2 xe_pad0;
+  uint xe_vte_flags; uint xe_color_exp_bias; float xe_pos_scale; uint xe_pad0;
   uint4 xe_vfetch[96];
   uint4 xe_tex_info[32];
   float4 xe_tex_size[32];
@@ -194,7 +194,7 @@ XePSOut main(XePSIn i) {
   [unroll] for (int k = 0; k < 4; k++) xe_ocol[k] = 0.0;
   xe_odepth = i.pos.z;
   ps = 0.0; p0 = false; a0 = 0; aL = 0; xe_lod = 0.0;
-  if (xe_param_gen >= 0) r[xe_param_gen & 63] = float4(floor(i.pos.xy) * float2(i.face ? 1.0 : -1.0, 1.0), 0.0, 0.0);
+  if (xe_param_gen >= 0) r[xe_param_gen & 63] = float4(floor(i.pos.xy * xe_pos_scale) * float2(i.face ? 1.0 : -1.0, 1.0), 0.0, 0.0);
   xe_body();
   if (xe_alpha_func != 7) {
     float a = xe_ocol[0].a;

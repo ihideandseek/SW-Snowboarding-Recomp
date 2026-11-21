@@ -20,7 +20,8 @@ struct alignas(16) SystemConstants {
     float alpha_ref;
     uint32_t vte_flags;       // bit 0: W not reciprocal, bit 1: XY divided by W, bit 2: Z divided by W
     uint32_t color_exp_bias;  // unused for now
-    uint32_t pad0[2];
+    float pos_scale;          // PS: guest pixels per host pixel (1 / render scale)
+    uint32_t pad0;
     uint32_t vfetch[96][4];   // x: buffer byte offset, y: endian, z: size in bytes
     uint32_t tex_info[32][4]; // x: swizzle | signs << 12, y: exp adjust (int), z: lod bias (float bits)
     float tex_size[32][4];    // width, height, depth of each bound texture (for unnormalised coordinates)

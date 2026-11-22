@@ -1102,7 +1102,8 @@ VOPS2 = {
     "vupkhsb128": "vi(_mm_cvtepi8_epi16(_mm_unpackhi_epi64({B}.i, {B}.i)))",
     "vupklsb": "vi(_mm_cvtepi8_epi16({B}.i))", "vupklsb128": "vi(_mm_cvtepi8_epi16({B}.i))",
     "vupkhsh": "vi(_mm_cvtepi16_epi32(_mm_unpackhi_epi64({B}.i, {B}.i)))",
-    "vupklsh": "vi(_mm_cvtepi16_epi32({B}.i))",
+    "vupkhsh128": "vi(_mm_cvtepi16_epi32(_mm_unpackhi_epi64({B}.i, {B}.i)))",
+    "vupklsh": "vi(_mm_cvtepi16_epi32({B}.i))", "vupklsh128": "vi(_mm_cvtepi16_epi32({B}.i))",
     "vupkhpx": "vupkhpx({B})", "vupklpx": "vupklpx({B})",
 }
 VCMP = {

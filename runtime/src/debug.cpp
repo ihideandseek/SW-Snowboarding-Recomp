@@ -292,6 +292,22 @@ LONG CALLBACK watch_veh(EXCEPTION_POINTERS* ep) {
     ep->ContextRecord->EFlags |= 0x100;  // trap after the write, then re-protect
     return EXCEPTION_CONTINUE_EXECUTION;
 }
+// adds a write watch on [addr, addr+len) at run time (logging limited to that range)
+void arm_watch(uint32_t addr, uint32_t len) {
+    static bool veh = false;
+    std::call_once(g_map_once, load_map);
+    if (!veh) AddVectoredExceptionHandler(1, watch_veh), veh = true;
+    g_exact_lo = addr, g_exact_hi = addr + len;
+    const uintptr_t lo = uintptr_t(mem::host(addr)) & ~uintptr_t(0xFFF);
+    const uintptr_t hi = (uintptr_t(mem::host(addr)) + len + 0xFFF) & ~uintptr_t(0xFFF);
+    const int n = g_watch_n.load();
+    if (n >= 16) return;
+    g_watch[n] = {lo, hi};
+    g_watch_n = n + 1;
+    DWORD old;
+    VirtualProtect(reinterpret_cast<void*>(lo), hi - lo, PAGE_READONLY, &old);
+    LOGI("[watch] armed on guest %08X-%08X", addr, addr + len);
+}
 }  // namespace
 
 void start_watch() {
@@ -406,3 +422,78 @@ void sampler_thread(std::vector<std::pair<uint32_t, HANDLE>> (*threads)()) {
 }  // namespace dbg
 
 bool dbg_pages_traced() { return dbg::g_pt_active; }
+
+// ---- SWSBR_PARAMLOG: logs each distinct shader-parameter handler call (handler index, register, key) ------------
+// The engine applies material/effect parameters through a 14-entry handler table (sub_826302A0 dispatches on the
+// byte at parameter+6). Used to find the bone-palette parameter of skinned draws.
+void ppc_override_function(uint32_t guest, PPCFunc* fn);
+#define SWSBR_HANDLER(n, addr) PPC_EXTERN_FUNC(__imp__sub_##addr);
+SWSBR_HANDLER(0, 82638468) SWSBR_HANDLER(1, 826384D0) SWSBR_HANDLER(2, 82638538) SWSBR_HANDLER(3, 82638580)
+SWSBR_HANDLER(4, 826385C8) SWSBR_HANDLER(5, 82638600) SWSBR_HANDLER(6, 82638638) SWSBR_HANDLER(7, 82638648)
+SWSBR_HANDLER(8, 82638668) SWSBR_HANDLER(9, 826386F8) SWSBR_HANDLER(10, 82638750) SWSBR_HANDLER(11, 826387E0)
+#undef SWSBR_HANDLER
+PPC_EXTERN_FUNC(__imp__sub_8265EB40);
+namespace dbg {
+namespace {
+std::mutex g_param_mu;
+std::vector<uint64_t> g_param_seen;
+template <uint32_t Addr, PPCFunc* Fn>
+PPC_FUNC(param_hook) {
+    const uint32_t data = ctx.r[3].u32, reg = ctx.r[4].u32 & 0xFFFF, ctxp = ctx.r[6].u32;
+    const uint64_t key = ctx.r[5].u64;
+    uint32_t limit = ~0u;
+    if (Addr == 0x82638668 || Addr == 0x82638750) {
+        // the handler clamps the register count to *sub_8265EB40(ctx + 16, &key): evaluate it on a scratch context
+        PPCContext c = ctx;
+        const uint32_t key_addr = (ctx.r[1].u32 - 0x400) & ~7u;
+        mem::w64(key_addr, key);
+        c.r[1].u32 = ctx.r[1].u32 - 0x500;
+        c.r[3].u64 = ctxp + 16;
+        c.r[4].u64 = key_addr;
+        __imp__sub_8265EB40(c, base);
+        limit = mem::r32(c.r[3].u32);
+    }
+    {
+        std::lock_guard lk(g_param_mu);
+        const uint64_t sig = (uint64_t(Addr) << 32) ^ (uint64_t(reg) << 16) ^ key * 0x9E3779B97F4A7C15ull;
+        if (g_param_seen.size() < 400 && std::find(g_param_seen.begin(), g_param_seen.end(), sig) == g_param_seen.end()) {
+            g_param_seen.push_back(sig);
+            LOGI("[param] handler %08X reg %u limit %d key %016llX data %08X (%08X %08X %08X %08X) ctx %08X lr %08llX", Addr, reg, int(limit),
+                 (unsigned long long)key, data, data >= 0x40000000 ? mem::r32(data) : 0,
+                 data >= 0x40000000 ? mem::r32(data + 4) : 0, data >= 0x40000000 ? mem::r32(data + 8) : 0,
+                 data >= 0x40000000 ? mem::r32(data + 12) : 0, ctxp, (unsigned long long)ctx.lr);
+        }
+    }
+    Fn(ctx, base);
+    static std::atomic<bool> armed{false};
+    if (Addr == 0x82638668 && reg >= 26 && GetEnvironmentVariableW(L"SWSBR_PARAMWATCH", nullptr, 0) && !armed.exchange(true))
+        arm_watch(data, reg * 64);  // who writes this skinning palette?
+    static std::atomic<int> dumps{0};
+    if (Addr == 0x82638668 && reg >= 10 && dumps < 4 && ++dumps) {
+        // compare the palette source with D3D's shadow vertex constants (device 0x40043880 + 1920) after the upload
+        for (int r = 0; r < 8; r++) {
+            const uint32_t sp = data + r * 16, dp = 0x40044000 + (4 + r) * 16;
+            LOGI("[param]   src row %d: %08X %08X %08X %08X   shadow c%d: %08X %08X %08X %08X", r, mem::r32(sp),
+                 mem::r32(sp + 4), mem::r32(sp + 8), mem::r32(sp + 12), 4 + r, mem::r32(dp), mem::r32(dp + 4),
+                 mem::r32(dp + 8), mem::r32(dp + 12));
+        }
+    }
+}
+}  // namespace
+void install_param_log() {
+    if (!GetEnvironmentVariableW(L"SWSBR_PARAMLOG", nullptr, 0)) return;
+    ppc_override_function(0x82638468, param_hook<0x82638468, __imp__sub_82638468>);
+    ppc_override_function(0x826384D0, param_hook<0x826384D0, __imp__sub_826384D0>);
+    ppc_override_function(0x82638538, param_hook<0x82638538, __imp__sub_82638538>);
+    ppc_override_function(0x82638580, param_hook<0x82638580, __imp__sub_82638580>);
+    ppc_override_function(0x826385C8, param_hook<0x826385C8, __imp__sub_826385C8>);
+    ppc_override_function(0x82638600, param_hook<0x82638600, __imp__sub_82638600>);
+    ppc_override_function(0x82638638, param_hook<0x82638638, __imp__sub_82638638>);
+    ppc_override_function(0x82638648, param_hook<0x82638648, __imp__sub_82638648>);
+    ppc_override_function(0x82638668, param_hook<0x82638668, __imp__sub_82638668>);
+    ppc_override_function(0x826386F8, param_hook<0x826386F8, __imp__sub_826386F8>);
+    ppc_override_function(0x82638750, param_hook<0x82638750, __imp__sub_82638750>);
+    ppc_override_function(0x826387E0, param_hook<0x826387E0, __imp__sub_826387E0>);
+    LOGI("[param] shader-parameter handlers hooked");
+}
+}  // namespace dbg

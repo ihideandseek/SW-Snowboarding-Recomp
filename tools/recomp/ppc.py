@@ -330,6 +330,9 @@ def decode(w):
         if n is None:
             return None
         f = dict(vD=_vd128(w), vA=_va128(w), vB=_vb128(w))
+        if n in ("vupkhsb128", "vupklsb128") and f["vA"] == 0x60:
+            # the halfword unpacks share this encoding and are told apart by vA = 0x60 (as in Xenia)
+            n = n.replace("sb128", "sh128")
         if n.startswith("vcmp"):
             f["Rc"] = (w >> 6) & 1
         return Insn(n, w, **f)

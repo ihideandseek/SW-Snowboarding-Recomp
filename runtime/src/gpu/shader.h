@@ -32,6 +32,11 @@ struct Translated {
     std::string hlsl;
     std::string error;
     uint32_t vfetch_used[3] = {};  // bit mask over the 96 vertex fetch constants
+    // Per vertex fetch constant: stride and furthest byte read within one vertex when every fetch is indexed by
+    // the vertex index (r0.x); vfetch_any marks constants fetched some other way (upload the whole buffer).
+    uint16_t vfetch_stride[96] = {};
+    uint16_t vfetch_end[96] = {};
+    uint32_t vfetch_any[3] = {};
     uint32_t tex_used = 0;         // bit mask over the 32 texture fetch constants
     uint8_t tex_dim[32] = {};      // FetchOpDimension per used slot (0 1D, 1 2D, 2 3D/stacked, 3 cube)
     int8_t tex_sampler[32];        // sampler register for each used slot

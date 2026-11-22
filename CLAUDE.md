@@ -39,17 +39,14 @@ architecture, hardware findings and debugging aids. Read only the parts you need
   build\ffmpeg (tools\fetch_ffmpeg.ps1). The game uses no 3D/array textures or point sprites.
 - Render scale works (launcher setting or `SWSBR_RENDER_SCALE`). The game uses no gamma EDRAM formats and no
   depth bias (surveyed boot to gameplay); host MSAA is pointless because the game already renders at 2x MSAA.
-- Top bug: the rider is missing (inventory screen shows only the board) and is a ball during tricks; the
-  background flashes. The skinning shaders (VS 62BB8BB1.., BAAC425A.., 307FC9B6..) and GPU side check out: bones
-  are 4 registers each from c4, bone 0 (c4-c7) gets the object world matrix and renders right (the board), but
-  c8 and up hold stale constants from other draws, so multi-bone vertices explode. No bone palette upload was
-  seen: D3D flushes constants from its shadow copy with sub_821E46E0 (type-0 packets), and watching the heap
-  block that holds the camera constants (c0 row found near 0x410E2FA0, shifts per run) showed only camera/world
-  writers (sub_82643A30 via sub_82643578, sub_82692F68). Next: find D3D's real VS constant shadow (search the
-  device at r3=0x40043880 for the c0 row), watch its c8+ slots, and work out why the skinned path never uploads
-  the palette (a skipped branch or a missing animation update). Tools: `SWSBR_WATCH*`, `SWSBR_CONSTLOG`,
-  capture `vsc_*.bin` dumps (README).
-- Then: on-demand EDRAM target height, XMA per-frame loops, hot-path overrides.
+- The missing/ball rider is fixed: VMX128 `vupkhsb128`/`vupklsb128` with vA = 0x60 are the halfword unpacks
+  (tools/recomp/ppc.py), which the animation code uses for compressed bone translations. After any decoder change,
+  rerun the recompiler (build.ps1), then toolsuild_runtime.cmd.
+- Unverified: whether the background flashing the user reported is gone too (the menu background changed with
+  the fix). `SWSBR_PARAMLOG=1` logs the engine's shader-parameter handlers (bone palettes go through
+  sub_82638668 at c4); the write-watch tools are in README.
+- Screenshots of the window are stale while the Remote Desktop session is disconnected; use frame captures.
+- Next: background flashing check, on-demand EDRAM target height, XMA per-frame loops, hot-path overrides.
 - `SWSBR_DEFAULT_GPU=1` keeps Windows' default adapter. Timings over Remote Desktop are unreliable.
 - Reference for Xenos behaviour: the Xenia source (BSD-3). Fetch raw files from
   raw.githubusercontent.com/xenia-project/xenia/master/src/xenia/gpu/... with curl instead of reading the

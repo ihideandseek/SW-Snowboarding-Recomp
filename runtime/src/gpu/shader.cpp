@@ -225,6 +225,8 @@ private:
     bool complex_ = false;
     std::string error_;
     uint32_t last_vfetch_slot_ = 0;
+    bool r0_dirty_ = false;     // r0 (the vertex index) may have been overwritten
+    bool cur_vfetch_vid_ = false;  // the current vertex fetch is indexed by the vertex index
 
     // ---- control flow parsing ----
     void parse_cf() {
@@ -646,12 +648,14 @@ private:
                 for (int j = 0; j < 4; j++)
                     if (vmask & (1u << j)) m += kComp[j];
                 s += "  " + temp(vdst, vdst_rel) + "." + m + " = vr." + m + ";\n";
+                if (vdst == 0 || vdst_rel) r0_dirty_ = true;
             }
             if (smask) {
                 std::string m;
                 for (int j = 0; j < 4; j++)
                     if (smask & (1u << j)) m += kComp[j];
                 s += "  " + temp(sdst, sdst_rel) + "." + m + " = sr.";
+                if (sdst == 0 || sdst_rel) r0_dirty_ = true;
                 for (size_t j = 0; j < m.size(); j++) s += 'x';
                 s += ";\n";
             }
@@ -715,6 +719,7 @@ private:
                 std::string v = sel < 4 ? fmt("f.%c", kComp[sel]) : sel == 4 ? "0.0" : "1.0";
                 s += fmt("  %s.%c = %s;\n", temp(dst, dst_rel).c_str(), kComp[j], v.c_str());
             }
+            if (dst == 0 || dst_rel) r0_dirty_ = true;
         }
         if (pred) s += "  }\n";
         s += "  }\n";
@@ -734,6 +739,7 @@ private:
         uint32_t use_slot = slot;
         if (!mini) {
             last_vfetch_slot_ = slot;
+            cur_vfetch_vid_ = src == 0 && !src_rel && src_swz == 0 && !r0_dirty_;
             s += fmt("  float vidx = floor(%s.%c%s);\n", temp(src, src_rel).c_str(), kComp[src_swz], rounded ? " + 0.5" : "");
             s += fmt("  xe_vfa = int(vidx) * %u;\n", stride * 4);
         } else {
@@ -741,6 +747,14 @@ private:
         }
         out_.vfetch_used[use_slot >> 5] |= 1u << (use_slot & 31);
         const VfetchFormat vf = vformat(format);
+        {
+            uint16_t& st = out_.vfetch_stride[use_slot];
+            const int32_t end = offset * 4 + int32_t(vf.words * 4);
+            if (!cur_vfetch_vid_ || offset < 0 || !stride || (st && st != stride * 4))
+                out_.vfetch_any[use_slot >> 5] |= 1u << (use_slot & 31);
+            st = uint16_t(stride * 4);
+            out_.vfetch_end[use_slot] = uint16_t(std::max<int32_t>(out_.vfetch_end[use_slot], end));
+        }
         s += fmt("  uint4 vfc = xe_vfetch[%u];\n", use_slot);
         s += fmt("  int vrel = xe_vfa + %d;\n", offset * 4);
         s += "  uint4 vw = 0;\n";

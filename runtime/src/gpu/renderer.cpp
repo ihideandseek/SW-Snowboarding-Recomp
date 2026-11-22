@@ -196,7 +196,7 @@ Shader* g_cur_vs = nullptr;
 Shader* g_cur_ps = nullptr;
 
 bool compile(Shader& s, bool pixel) {
-    const std::filesystem::path bin = g_cache_dir / (std::to_string(s.hash) + (pixel ? ".ps2" : ".vs2"));
+    const std::filesystem::path bin = g_cache_dir / (std::to_string(s.hash) + (pixel ? ".ps3" : ".vs3"));
     std::vector<char> code;
     {
         std::ifstream f(bin, std::ios::binary);
@@ -761,6 +761,8 @@ ID3D11SamplerState* get_sampler(const TextureFetch& t) {
 }
 
 // ---- dynamic buffers -------------------------------------------------------------------------------------
+uint64_t g_ring_bytes = 0;
+double g_ring_ms = 0;
 struct Ring {
     ID3D11Buffer* buf = nullptr;
     ID3D11ShaderResourceView* srv = nullptr;
@@ -777,9 +779,15 @@ struct Ring {
             off = 0;
         }
         D3D11_MAPPED_SUBRESOURCE m;
+        LARGE_INTEGER t0, t1, fq;
+        QueryPerformanceCounter(&t0);
         if (FAILED(g_ctx->Map(buf, 0, mode, 0, &m))) return ~0u;
         memcpy(static_cast<uint8_t*>(m.pData) + off, data, n);
         g_ctx->Unmap(buf, 0);
+        QueryPerformanceCounter(&t1);
+        QueryPerformanceFrequency(&fq);
+        g_ring_ms += double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(fq.QuadPart);
+        g_ring_bytes += n;
         pos = off + n;
         return off;
     }
@@ -2025,16 +2033,38 @@ void draw(const uint32_t* regs, uint32_t prim, uint32_t count, const IndexInfo& 
     sys[0].pos_scale = 100.0f / float(g_scale_pct);
     sys[1] = sys[0];
 
-    // vertex data
+    // vertex data: only the vertices this draw can reach (index range x stride) are uploaded, unless a shader
+    // fetches a stream with something other than the vertex index (SWSBR_FULL_VB=1 always uploads everything)
+    static const bool full_vb = GetEnvironmentVariableW(L"SWSBR_FULL_VB", nullptr, 0) != 0;
+    int64_t vmin = 0, vmax = int64_t(count) - 1;
+    if (need_ib) {
+        uint32_t lo = 0xFFFFFFFFu, hi = 0;
+        for (uint32_t v : g_indices)
+            if (v != 0xFFFFFFFFu) lo = std::min(lo, v), hi = std::max(hi, v);
+        vmin = lo == 0xFFFFFFFFu ? 0 : lo, vmax = lo == 0xFFFFFFFFu ? -1 : hi;
+    }
+    vmin += int32_t(regs[VGT_INDX_OFFSET]), vmax += int32_t(regs[VGT_INDX_OFFSET]);
     for (uint32_t slot = 0; slot < 96; slot++) {
         if (!(vs->info.vfetch_used[slot >> 5] & (1u << (slot & 31)))) continue;
         const uint32_t base_reg = SHADER_CONSTANT_FETCH_00_0 + slot * 2;
         const VertexFetch f = decode_vertex_fetch(regs[base_reg], regs[base_reg + 1]);
         const uint32_t size = std::min<uint32_t>(f.size, 16u << 20);
-        const uint32_t off = size ? g_vring.write(gmem(f.address), size) : ~0u;
-        sys[0].vfetch[slot][0] = off == ~0u ? 0 : off;
+        uint32_t start = 0, end = size;
+        const uint32_t stride = vs->info.vfetch_stride[slot];
+        if (!full_vb && stride && !(vs->info.vfetch_any[slot >> 5] & (1u << (slot & 31)))) {
+            if (vmax < vmin) {
+                end = 0;
+            } else {
+                start = uint32_t(std::clamp<int64_t>(vmin * stride, 0, size)) & ~15u;
+                end = uint32_t(std::clamp<int64_t>(vmax * stride + vs->info.vfetch_end[slot], start, size));
+            }
+        }
+        const uint32_t n = end - start;
+        const uint32_t off = n ? g_vring.write(gmem(f.address + start), n) : ~0u;
+        // the shader adds its byte offset (relative to the buffer start) to x and checks it against z
+        sys[0].vfetch[slot][0] = off == ~0u ? 0 : off - start;
         sys[0].vfetch[slot][1] = f.endian;
-        sys[0].vfetch[slot][2] = off == ~0u ? 0 : size;
+        sys[0].vfetch[slot][2] = off == ~0u ? 0 : end;
     }
     // textures
     ID3D11ShaderResourceView* srvs[2][33] = {};
@@ -2108,7 +2138,17 @@ void draw(const uint32_t* regs, uint32_t prim, uint32_t count, const IndexInfo& 
             snprintf(name, sizeof(name), "vsc_%04u_%016llX.bin", cap_draw++, vs->hash);
             std::ofstream(g_cache_dir.parent_path() / "capture" / name, std::ios::binary)
                 .write(reinterpret_cast<const char*>(regs + SHADER_CONSTANT_000_X), 4096);
-            LOGI("CAP   constants -> %s", name);
+            LOGI("CAP   constants -> %s (SQ_VS_CONST %08X SQ_PS_CONST %08X)", name, regs[0x2307], regs[0x2308]);
+            {
+                // raw vertex stream 95 (up to 256 KB) and 16-bit indices, for offline skinning checks
+                const VertexFetch vf = decode_vertex_fetch(regs[SHADER_CONSTANT_FETCH_00_0 + 95 * 2],
+                                                           regs[SHADER_CONSTANT_FETCH_00_0 + 95 * 2 + 1]);
+                if (vf.address && vf.size) {
+                    snprintf(name, sizeof(name), "vb_%04u.bin", cap_draw - 1);
+                    std::ofstream(g_cache_dir.parent_path() / "capture" / name, std::ios::binary)
+                        .write(reinterpret_cast<const char*>(gmem(vf.address)), std::min<uint32_t>(vf.size, 256u << 10));
+                }
+            }
             // where does the CPU keep this draw's c4 row (first bone)? search guest memory for it
             static int searches = 0;
             const uint32_t* c4 = regs + SHADER_CONSTANT_000_X + 16;
@@ -2326,8 +2366,10 @@ void swap(uint32_t frontbuffer_phys, const uint32_t* fetch) {
              g_frame, g_stats.draws_submitted, g_stats.draws_skipped, g_skip[0], g_skip[1], g_skip[2], g_skip[3], g_skip[4],
              g_stats.resolves, g_stats.shaders, g_stats.shader_failures, g_stats.textures, g_stats.mipped_textures);
         LOGI("Renderer time: draw %.0f ms (%llu), texture upload path %.0f ms (%llu), resolve %.0f ms, swap %.0f ms, "
-             "%u resolve targets created",
-             g_prof[0], g_prof_count[0], g_prof[1], g_prof_count[1], g_prof[2], g_prof[3], g_rtarget_creates);
+             "%u resolve targets created, ring uploads %.0f MB in %.0f ms",
+             g_prof[0], g_prof_count[0], g_prof[1], g_prof_count[1], g_prof[2], g_prof[3], g_rtarget_creates,
+             double(g_ring_bytes) / 1048576.0, g_ring_ms);
+        g_ring_bytes = 0, g_ring_ms = 0;
         for (double& v : g_prof) v = 0;
         for (auto& v : g_prof_count) v = 0;
         g_rtarget_creates = 0;

@@ -26,6 +26,7 @@ static void fatal(const std::string& msg) {
 namespace dbg {
 std::string crash_stack(const CONTEXT* ctx);
 void start_watch();
+void install_param_log();
 }
 
 static LONG WINAPI crash_handler(EXCEPTION_POINTERS* ep) {
@@ -76,6 +77,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int) {
     kernel::start_main_thread();
     if (GetEnvironmentVariableW(L"SWSBR_SAMPLE", nullptr, 0)) std::thread(dbg::sampler_thread, &kernel::thread_handles).detach();
     dbg::start_watch();
+    dbg::install_param_log();
     ui::run();
     LOGI("Window closed, exiting");
     kernel::g_shutdown = true;

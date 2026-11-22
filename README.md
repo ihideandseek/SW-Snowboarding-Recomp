@@ -153,6 +153,9 @@ Linux Ghidra lane or any other PowerPC disassembler.
   `SWSBR_WATCH_PAGES=<addr>:<len>@<seconds>` records the first writers of every page in a range (file reads
   go through a bounce buffer while it is active).
 - `SWSBR_CONSTLOG=1` logs which PM4 packet kind writes vertex shader constant c4.
+- `SWSBR_PARAMLOG=1` hooks the engine's 12 shader-parameter handlers (dispatched by sub_826302A0) and logs each
+  distinct handler/count/key with its data; `SWSBR_PARAMWATCH=1` additionally write-watches the first large
+  bone palette to find the code that fills it.
 - Frame captures also write each draw's vertex shader constants to `capture/vsc_NNNN_<vs hash>.bin` and search
   guest memory for the first draw's c4 row (and c0 row) to show where the CPU keeps them.
 - `SWSBR_XMALOG=1` logs XMA kernel calls (with the caller's address) and every enabled context's registers
@@ -222,6 +225,10 @@ Hardware details the runtime reproduces, found during bring-up:
   frames that span packets) and sends each one to FFmpeg's plain `wmapro` decoder as its own packet. Output
   matches the `xma2` decoder's to within one LSB.
 - The 6-bit field at the start of an XMA packet header is not the number of frames in the packet.
+- VMX128 `vupkhsb128`/`vupklsb128` with vA = 0x60 are really `vupkhsh`/`vupklsh` (signed halfwords to words),
+  as Xenia also notes. The game's animation code unpacks its 16-bit compressed bone translations with them;
+  treating them as byte unpacks left every skinning matrix with a garbage translation, so the rider collapsed
+  into a ball or disappeared while the rigid board still rendered.
 - Texture mip levels: level 0 is at the fetch's base address, levels 1+ at its mip address. Each mip level's
   pitch and height come from the base size rounded up to a power of two (then shifted), aligned to 32x32-block
   tiles. With packed mips, every level whose shorter side is 16 texels or less shares one tile-aligned tail;

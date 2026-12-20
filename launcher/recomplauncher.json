@@ -2,7 +2,7 @@
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
   "name": "Shaun White Snowboarding",
-  "repo": "DuckyNerdball/sws-recomp-release",
+  "repo": "ihideandseek/SWSBR",
   "inputs": [
     {
       "id": "game",

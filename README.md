@@ -6,12 +6,26 @@ Shaun White Snowboarding's Xbox 360 program (title ID 5553081E), recompiled from
 the ReXGlue SDK, so it runs on Windows without an emulator.
 
 **This repository holds no game code and no game data.** The game program is generated and compiled on your
-own PC from your own disc. You need your own Shaun White Snowboarding Xbox 360 disc as an `.iso` (retail disc,
-no title update; `default.xex` SHA-1 7C8D0274C61702246B099F4B4415FEF7FB9AE488). Downloaded disc images are not
-supported.
+own PC from your own disc. You need your own Shaun White Snowboarding Xbox 360 disc as an `.iso`, no title update.
+Two discs are supported:
+
+| Disc | `default.xex` SHA-1 | XEX version |
+|---|---|---|
+| Retail | 7C8D0274C61702246B099F4B4415FEF7FB9AE488 | 0.0.0.6 |
+| Target Limited Edition | 7C2692FE8AEA7268793D7DA60F5C38CE50A84294 | 0.0.0.7 |
+
+Downloaded disc images are not supported.
+
+> **Fork note.** This is a fork of [DuckyNerdball/sws-recomp-release](https://github.com/DuckyNerdball/sws-recomp-release)
+> that adds the Target Limited Edition disc. Both discs carry the same program (same build timestamp,
+> 2008-10-21 16:01:14), and every guest address this repo relies on was checked against the Target build
+> with `tools/check_build.py`: the manifest's functions and switch table, setjmp/longjmp, and the cheat menu's code
+> and data addresses. The Target disc has not been played through on this fork yet; its extra content
+> (`Data360_05_TARGET.forge`) is loaded by the same code. Please report problems with logs from `src\logs`.
 
 ## Install
-**RecompLauncher:** add the game, give it your `.iso`, tick "Build tools", press Set Up. The first build took
+**RecompLauncher:** (the badge above installs the original project, which accepts only the retail disc; for
+this fork, add `ihideandseek/SWSBR` in the launcher) add the game, give it your `.iso`, tick "Build tools", press Set Up. The first build took
 9 minutes on the test PC (16 threads); a slower PC takes longer. Keep about 15 GB free, plus about 10 GB if the
 build tools have to be installed.
 
@@ -50,6 +64,6 @@ the SDK generate C++ from the game program on your PC and compiles it together w
 audio fix, cheat menu). `app\sws_manifest.toml` lists the function addresses the SDK's analysis needs to be told.
 
 ## Credits
-Recompilation, fixes and cheat menu: Hayden (DuckyNerdball).
+Recompilation, fixes and cheat menu: Hayden (DuckyNerdball). Target Limited Edition support: this fork.
 ReXGlue SDK by Tom Clay and contributors (derived from Xenia). Shaun White Snowboarding belongs to its rights
 holders; this project is not affiliated with or endorsed by them.

@@ -27,7 +27,13 @@ $Tools  = Join-Path $Repo 'tools'
 $Game   = Join-Path $Repo 'game'
 $Proj   = 'sws'
 $Preset = 'win-amd64-relwithdebinfo'
-$KnownSha = '7C8D0274C61702246B099F4B4415FEF7FB9AE488'   # default.xex of the supported disc (media 7A985515, v0.0.0.6, built 2008-10-21)
+# default.xex builds this project supports. Both carry the same program (PE timestamp 2008-10-21 16:01:14): every
+# function, jump table, setjmp/longjmp and cheat-menu address in this repo was checked against the Target build.
+$KnownShas = @{
+    '7C8D0274C61702246B099F4B4415FEF7FB9AE488' = 'retail disc (media 7A985515, v0.0.0.6)'
+    '7C2692FE8AEA7268793D7DA60F5C38CE50A84294' = 'Target Limited Edition disc (media 46B8BE6B, v0.0.0.7)'
+}
+$KnownSha = ($KnownShas.Keys | Sort-Object) -join ' or '
 $BorrowSdk = "$env:SWS_BORROW_SDK"   # optional: folder of an already built ReXGlue SDK with the same pin and patches, used read-only
 New-Item -ItemType Directory -Force $Logs, (Join-Path $Repo 'docs'), (Join-Path $Repo 'run') | Out-Null
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
@@ -78,8 +84,8 @@ else {
 # ---------- 2. verify ----------
 Step '2/6 Verify default.xex'
 $sha = (Get-FileHash $xex -Algorithm SHA1).Hash
-$shaOk = $sha -eq $KnownSha
-if ($shaOk) { Write-Host "default.xex sha1 $sha (known build)" -ForegroundColor Green }
+$shaOk = $KnownShas.ContainsKey($sha)
+if ($shaOk) { Write-Host "default.xex sha1 $sha (known build: $($KnownShas[$sha]))" -ForegroundColor Green }
 elseif ($env:SWS_LAUNCHER) {
     # A player's build: every address in this repo (function list, fixes, cheat menu) belongs to one disc build.
     Remove-Item $Game -Recurse -Force -ErrorAction SilentlyContinue

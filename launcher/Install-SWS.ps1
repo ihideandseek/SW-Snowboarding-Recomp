@@ -21,7 +21,7 @@ param(
 $ErrorActionPreference = 'Continue'   # native tools write to stderr; exit codes are checked by hand
 try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch {}   # the launcher reads this step's output as UTF-8
 if (-not $InstallDir) { $InstallDir = $PSScriptRoot }
-$RepoUrl = 'https://github.com/DuckyNerdball/sws-recomp-release.git'
+$RepoUrl = 'https://github.com/ihideandseek/SWSBR.git'
 $InstallDir = $InstallDir.TrimEnd('\', '/')
 $Ready = Join-Path $InstallDir 'sws_ready.txt'
 $Log   = Join-Path $InstallDir 'install.log'
@@ -293,8 +293,8 @@ if ($script:badImage) {
     [Console]::Out.WriteLine('wrong-input game That file could not be read as an Xbox 360 disc image of this game. Pick the .iso made from your own disc.')
     Fail 'The disc image could not be read.' 2
 }
-if ($script:wrongDisc) { [Console]::Out.WriteLine('wrong-input game This is a different version of the disc. This build needs the Xbox 360 retail disc of Shaun White Snowboarding (no title update).') }
-if ($script:wrongDisc) { Fail 'This is not the supported disc: the Xbox 360 retail disc of Shaun White Snowboarding (default.xex SHA-1 7C8D0274C61702246B099F4B4415FEF7FB9AE488) is needed.' 5 }
+if ($script:wrongDisc) { [Console]::Out.WriteLine('wrong-input game This is a different version of the disc. This build needs the Xbox 360 retail or Target Limited Edition disc of Shaun White Snowboarding (no title update).') }
+if ($script:wrongDisc) { Fail 'This is not the supported disc: the Xbox 360 retail disc (default.xex SHA-1 7C8D0274C61702246B099F4B4415FEF7FB9AE488) or Target Limited Edition disc (7C2692FE8AEA7268793D7DA60F5C38CE50A84294) of Shaun White Snowboarding is needed.' 5 }
 if (-not (Test-Path $Exe) -or -not (Test-Path $Game) -or -not (Test-Path $Run)) {
     Fail "The build did not finish. Logs: $(Join-Path $Src 'logs') (newest setup_*, codegen_* and build_* files)" 4
 }

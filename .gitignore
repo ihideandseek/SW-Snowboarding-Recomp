@@ -1,4 +1,55 @@
-# Game disc images and extracted game assets (copyrighted, and too large for GitHub)
+# Never commit game-derived material or runtime state
+run/
+logs/
+saves/
+dumps/
+out/
+app/out/
+game/
+game.partial/
+**/userdata/
+
+# generated code (regenerate via tools\Setup-SWSRecomp.ps1)
+app/generated/*
+!app/generated/rexglue.cmake
+
+# game binaries / assets (any location)
 *.iso
-*.ISO
-Shaun White Snowboarding*/
+*.xex
+*.xbe
+*.bin
+*.BIN
+*.forge
+*.bik
+*.xzp
+*.ttf
+*.xma
+*.xpr
+*.stfs
+*.god
+
+# third-party binaries / archives
+*.exe
+*.dll
+*.pdb
+*.zip
+*.7z
+tools/extract-xiso/
+gamecontrollerdb.txt
+
+# misc
+*.bak
+*.log
+*.orig
+
+# SDK checkout built by tools\Get-Sdk.ps1
+.deps/
+*.pkl
+__pycache__/
+*.pyc
+auto/
+
+# files RecompLauncher writes when a folder is added as a local build
+recomplauncher-achievements.json
+recompdata/
+.recomplauncher-tmp/

@@ -1,0 +1,64 @@
+# Shaun White Snowboarding recomp launcher. Each run writes logs\run_*.log (the newest one is the one to read after a problem).
+#   -Scale 1..4      internal render scale. Default 2 = 2560x1440 (1 = the console's 1280x720; use it if the picture
+#                    breaks or the frame rate drops)                -Profile x   use run\userdata_x (experiments)
+#   -Aa fxaa|fxaa_extreme|none   edge smoothing on the final image (default fxaa). Textures always get 16x anisotropic.
+#   -Readback none|fast|some|full   copy render-to-texture results back to guest memory. Try 'full' if the world is
+#                    black while UI draws (TFU2 needed it: CPU-read exposure). Default none.
+#   -Rov             exact render-target emulation in the pixel shader (slower). SR2 needed it for a black world.
+#   -NoRptr          do not publish the GPU read pointer per packet (default on: TFU2 hung on a black window without it)
+#   -Mnk             keyboard/mouse as the pad
+#   -GpuDebug        D3D12 debug layer (slow); on 'device removed' the log gets the reason
+#   -Diag            bigger log file
+#   -NoXmaDiag       do not log the XMA voice table every 2 s (on by default while the music cut-out is being hunted;
+#                    F9 > 'Mark in the log: the music just stopped' drops a marker)
+#   -AudioDiag       audio layer logging at debug level
+#   -NoXmaFix        own SDK only: turn the first music fix off (empty output ring, A/B test)
+#   -NoXmaCarry      own SDK only: turn the second music fix off (split frame carried over a buffer change, A/B test)
+#   -NoDareFix       turn the third music fix off (the game's stream feed throttle is written off when it can never clear)
+#   -UserData <dir>  keep saves and settings in this folder instead of run\userdata (the launcher package uses it)
+#   -Extra ...       extra switches passed straight to the game
+param([int]$Scale = 2, [ValidateSet('none','fxaa','fxaa_extreme')][string]$Aa = 'fxaa', [string]$Profile = '', [ValidateSet('none','fast','some','full')][string]$Readback = 'none',
+      [switch]$Rov, [switch]$NoRptr, [switch]$Mnk, [switch]$GpuDebug, [switch]$Diag, [switch]$NoXmaDiag, [switch]$AudioDiag, [switch]$NoXmaFix, [switch]$NoXmaCarry, [switch]$NoDareFix, [string]$UserData = '', [string[]]$Extra = @())
+$Repo = Split-Path -Parent $PSScriptRoot
+$t    = Get-Date -Format 'yyyyMMdd_HHmmss'
+$exe  = Join-Path $Repo 'app\out\build\win-amd64-relwithdebinfo\sws.exe'
+$log  = Join-Path $Repo "logs\run_$t.log"
+$udr  = if ($UserData) { $UserData.TrimEnd('\', '/') } else { Join-Path $Repo ('run\userdata' + $(if ($Profile) { "_$Profile" } else { '' })) }
+New-Item -ItemType Directory -Force $udr, (Join-Path $Repo 'logs') | Out-Null
+$a = @('--gpu_plugin','xenos','--game_data_root',(Join-Path $Repo 'game'),'--log_file',$log,'--log_flush_interval','1',
+       "--resolution_scale=$Scale", '--anisotropic_override=5', '--user_data_root', $udr) + $Extra
+if ($Aa -ne 'none') { $a += @("--swap_post_effect=$Aa") }   # anti-aliasing on the final image (same switch the TFU2 recomp uses)
+if (-not $NoRptr) { $a += @('--rptr_writeback_per_packet=true') }   # SDK cvar from tools\Patch-SdkRptr.ps1
+if ($Readback -ne 'none') { $a += @("--readback_resolve=$Readback", '--d3d12_readback_resolve=true') }
+if ($Rov) { $a += @('--render_target_path_d3d12=rov') }
+if ($Mnk) { $a += @('--mnk_mode=true') }
+if ($GpuDebug) { $a += @('--d3d12_debug=true') }
+if ($Diag -or $AudioDiag) { $a += @('--log_max_file_size_mb=200') }
+Get-ChildItem Env: | Where-Object { $_.Name -like 'SWS_*' } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+if (-not $NoXmaDiag) { $env:SWS_XMA_DIAG = '2'; $env:SWS_STATUS = '10' }
+if ($AudioDiag) { $env:SWS_AUDIO_DIAG = '1' }
+if ($NoDareFix) { $env:SWS_DARE_FIX = '0' }
+# The music cut-out fix lives in this repo's own SDK copy (Setup-SWSRecomp.ps1 -OwnSdk). -NoXmaFix turns it off for an A/B test.
+$ownSdk = Test-Path (Join-Path $Repo '.deps\rexglue-sdk\out\install\win-amd64\bin\rexruntime.dll')
+if ($ownSdk -and $NoXmaFix) { $a += @('--xma_empty_ring_fix=false') }
+if ($ownSdk -and $NoXmaCarry) { $a += @('--xma_split_frame_carry=false') }
+"args: $($a -join ' ')" | Set-Content ($log + '.args.txt')
+Set-Location $Repo   # crash_trace.cpp writes logs\crash_*.txt relative to the working dir
+$p = Start-Process $exe -ArgumentList $a -WorkingDirectory $Repo -PassThru
+$p.WaitForExit()
+"exit code: $($p.ExitCode)" | Add-Content ($log + '.args.txt')
+# A crash on a function the recompiler never saw ("FATAL ... unregistered function at guest address X") is fixed by declaring X.
+# Do that here so the next rebuild already has it.
+$man = Join-Path $Repo 'app\sws_manifest.toml'
+$bad = @(Select-String -Path $log -Pattern 'unregistered function at guest address (0x[0-9A-Fa-f]{8})' -ErrorAction SilentlyContinue | ForEach-Object { '0x' + $_.Matches[0].Groups[1].Value.Substring(2).ToUpper() } | Sort-Object -Unique)
+if ($bad.Count) {
+    $mt = Get-Content $man -Raw
+    $new = @($bad | Where-Object { $mt -notmatch [regex]::Escape("`"$_`"") })
+    if ($new.Count) {
+        Add-Content $man (@("# $(Get-Date -Format 'yyyy-MM-dd HH:mm'): found at runtime (unregistered, tools\run.ps1)") + ($new | ForEach-Object { "`"$_`" = {}" }))
+        Add-Content (Join-Path $Repo 'docs\STATUS.md') "- $(Get-Date -Format 'yyyy-MM-dd HH:mm') - runtime FATAL unregistered -> declared $($new -join ' ') (run.ps1)"
+        Write-Host "`nThe game stopped on a function the recompiler had not seen: $($new -join ' ')." -ForegroundColor Yellow
+        Write-Host 'It is now declared. Rebuild and play again:' -ForegroundColor Yellow
+        Write-Host '  powershell -ExecutionPolicy Bypass -File .\tools\Setup-SWSRecomp.ps1 -NoLaunch; powershell -ExecutionPolicy Bypass -File .\tools\run.ps1' -ForegroundColor Yellow
+    }
+}

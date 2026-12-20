@@ -1,0 +1,95 @@
+# Get-Sdk.ps1 - download the ReXGlue SDK, apply this project's patches and build it.
+# Used by Play.ps1 when no built SDK is found. Re-runnable: finished steps are skipped.
+#   .\tools\Get-Sdk.ps1                    # -> <repo>\.deps\rexglue-sdk  (git-ignored)
+#   .\tools\Get-Sdk.ps1 -Dest D:\sdk\rex   # somewhere else
+# Needs git, Visual Studio 2022 C++ tools and clang 20+. First run: about 30-60 minutes and several GB.
+# The SDK is pinned to the exact commit the patch was made against (sdk\BASE_COMMIT.txt).
+param([string]$Dest = '')
+$ErrorActionPreference = 'Continue'   # native tools write progress to stderr; we check exit codes ourselves
+$Repo  = Split-Path -Parent $PSScriptRoot
+$Patch = Join-Path $Repo 'sdk\rexglue-tfu.patch'
+$Base  = (Get-Content (Join-Path $Repo 'sdk\BASE_COMMIT.txt') -TotalCount 1).Trim()
+$Url   = 'https://github.com/rexglue/rexglue-sdk.git'
+if (-not $Dest) { $Dest = Join-Path $Repo '.deps\rexglue-sdk' }
+$Done  = Join-Path $Dest 'out\install\win-amd64\lib\cmake\rexglue\rexglueConfig.cmake'
+$Mark  = Join-Path $Dest '.tfu_patch_applied'
+function Stop-With($msg) { Write-Host "STOP (SDK): $msg" -ForegroundColor Red; exit 1 }
+function Step($t) { Write-Host "`n--- SDK: $t ---" -ForegroundColor Cyan }
+
+# sws: with -OwnSdk this repo keeps its OWN SDK copy: tfu patch + tools\Patch-SdkRptr.ps1 + tools\Patch-SdkXma.ps1 (the TFU2 copy is left alone)
+$SdkRev = '5-sws2'   # bump when tools\Patch-SdkRptr.ps1 gains an edit: forces an incremental SDK rebuild
+$RptrBuilt = Join-Path $Dest '.tfu2_rptr_built'
+$haveRev = if (Test-Path $RptrBuilt) { (Get-Content $RptrBuilt -TotalCount 1).Trim() } else { '' }
+if ((Test-Path $Done) -and $haveRev -eq $SdkRev) { Write-Host "SDK already built: $Dest"; exit 0 }
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Stop-With 'git is not installed (winget install Git.Git).' }
+if (-not (Test-Path $Patch)) { Stop-With "missing $Patch" }
+
+# Leftovers of a run that was cancelled or cut off: git lock files, and a download git cannot use.
+if (Test-Path (Join-Path $Dest '.git')) {
+    Get-ChildItem -LiteralPath (Join-Path $Dest '.git') -Recurse -Force -File -Filter '*.lock' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path $Mark)) {
+        git -C $Dest rev-parse --verify --quiet "$Base^{commit}" 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host 'unfinished SDK download found: starting it again'
+            Remove-Item -LiteralPath $Dest -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $Dest) { cmd /c rd /s /q $Dest 2>$null }
+        }
+    }
+}
+
+if (-not (Test-Path (Join-Path $Dest '.git'))) {
+    Step "download ($Url)"
+    New-Item -ItemType Directory -Force (Split-Path -Parent $Dest) | Out-Null
+    git clone $Url $Dest
+    if ($LASTEXITCODE -ne 0) { Stop-With 'git clone failed.' }
+}
+Push-Location $Dest
+try {
+    if (-not (Test-Path $Mark)) {
+        Step "pin to $Base"
+        git checkout --force $Base
+        if ($LASTEXITCODE -ne 0) { Stop-With "commit $Base not found in the SDK repo." }
+        git clean -fdq   # files a cut-off patch step left behind; the tree was never built at this point
+        git submodule update --init --recursive
+        if ($LASTEXITCODE -ne 0) { Stop-With 'downloading the SDK submodules failed. Run again to resume.' }
+        Step 'apply tfu patch'
+        git apply --check $Patch
+        if ($LASTEXITCODE -ne 0) { Stop-With 'the patch does not apply to this SDK commit.' }
+        git apply $Patch
+        if ($LASTEXITCODE -ne 0) { Stop-With 'git apply failed.' }
+        Set-Content $Mark $Base -Encoding ASCII
+    } else { Write-Host 'patch already applied' }
+
+    Step 'tfu2 read-pointer patch'
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Repo 'tools\Patch-SdkRptr.ps1') -Sdk $Dest
+    if ($LASTEXITCODE -eq 1) { Stop-With 'tools\Patch-SdkRptr.ps1 could not be applied.' }
+    Step 'sws XMA empty-ring patch'
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Repo 'tools\Patch-SdkXma.ps1') -Sdk $Dest
+    if ($LASTEXITCODE -eq 1) { Stop-With 'tools\Patch-SdkXma.ps1 could not be applied.' }
+    . (Join-Path $Repo 'tools\vsenv.ps1')   # Visual Studio environment + clang 20+ (throws with a clear message if missing)
+    $ErrorActionPreference = 'Continue'
+    Step 'configure'
+    cmake --preset win-amd64
+    if ($LASTEXITCODE -ne 0) { Stop-With 'cmake configure failed.' }
+    Step 'build (Release) - this is the long part'
+    cmake --build --preset win-amd64-release
+    if ($LASTEXITCODE -ne 0) { Stop-With 'SDK build failed.' }
+    Step 'install'
+    cmake --install (Join-Path $Dest 'out\build\win-amd64') --config Release
+    if ($LASTEXITCODE -ne 0) { Stop-With 'SDK install failed.' }
+    # The SDK's install step registers itself in the per-user CMake package registry (HKCU). This project always
+    # passes the SDK's path explicitly, so that entry is taken out again: nothing stays outside the project's folder.
+    $rk = 'HKCU:\Software\Kitware\CMake\Packages\rexglue'
+    if (Test-Path $rk) {
+        $pfx = ((Join-Path $Dest 'out\install\win-amd64') -replace '\\', '/').TrimEnd('/')
+        $props = Get-ItemProperty -Path $rk
+        foreach ($n in @((Get-Item -Path $rk).Property)) {
+            $val = ("" + $props.$n) -replace '\\', '/'
+            if ($val.TrimEnd('/') -ieq $pfx) { Remove-ItemProperty -Path $rk -Name $n -ErrorAction SilentlyContinue }
+        }
+    }
+} finally { Pop-Location }
+Set-Content $RptrBuilt $SdkRev -Encoding ASCII
+if (-not (Test-Path $Done)) { Stop-With "build finished but $Done is missing." }
+Write-Host "SDK ready: $Dest" -ForegroundColor Green
+exit 0

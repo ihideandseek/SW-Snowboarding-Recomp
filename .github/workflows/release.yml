@@ -1,0 +1,29 @@
+# Push a tag like v1.0.0 and this publishes the GitHub release RecompLauncher installs from:
+# the Windows zip with recomplauncher.json at its top, and the one-window setup tool.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the C# compiler (for the setup tool)
+        run: sudo apt-get update -q && sudo apt-get install -y -q mono-devel
+      - name: Package
+        run: sh tools/Package-Release.sh "$GITHUB_REF_NAME"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file - <<'NOTES'
+          Shaun White Snowboarding (Xbox 360) PC recompilation, for the retail and Target Limited Edition discs.
+
+          - **RecompLauncher:** add the game and give it your own disc image (.iso). Setup builds the game on your PC.
+          - **Without RecompLauncher:** download `SWSBR-…-setup-tool-Windows-x64.exe`, run it, pick your disc image and press Install.
+
+          No game files are included: you need your own disc. Windows 10/11 x64 with AVX2, about 15 GB free.
+          NOTES

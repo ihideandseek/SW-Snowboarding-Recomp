@@ -24,20 +24,24 @@ Downloaded disc images are not supported.
 > (`Data360_05_TARGET.forge`) is loaded by the same code. Please report problems with logs from `src\logs`.
 
 ## Install
-**RecompLauncher:** (the badge above installs the original project, which accepts only the retail disc; for
-this fork, add `ihideandseek/SWSBR` in the launcher) add the game, give it your `.iso`, tick "Build tools", press Set Up. The first build took
-9 minutes on the test PC (16 threads); a slower PC takes longer. Keep about 15 GB free, plus about 10 GB if the
-build tools have to be installed.
+**RecompLauncher (easiest):** add the game, give it your `.iso`, tick "Build tools", press Set Up. The launcher
+downloads this repository's latest release, builds the game from your disc and keeps it updated. The first build
+took 9 minutes on the test PC (16 threads); a slower PC takes longer. Keep about 15 GB free, plus about 10 GB if the
+build tools have to be installed. Until this fork is listed in the launcher's catalog, a release zip can be added
+with Settings > Developers > Developer tools > "Add a build".
 
-Windows 10/11 x64 only. Linux, Steam Deck and Proton are untested; the setup step needs Visual Studio's build tools.
+**Setup tool (no launcher):** download `SWSBR-<version>-setup-tool-Windows-x64.exe` from Releases, run it, pick your
+disc image and press Install. It makes a desktop shortcut when it's done.
 
-**By hand:** download the setup package from Releases, then
+**By hand:** download `SWSBR-<version>-Windows-x64.zip` from Releases, unzip it, then
 
     Prepare.cmd -Iso:D:\path\shaunwhite.iso -AcceptVsLicense
     Play.cmd
 
 `-AcceptVsLicense` lets setup install Visual Studio Build Tools and LLVM when they are missing (one Windows
 administrator prompt) and means you accept Microsoft's Visual Studio licence terms.
+
+Windows 10/11 x64 only. Linux, Steam Deck and Proton are untested; the setup step needs Visual Studio's build tools.
 
 ## What you get
 - The whole disc game: front end, board shop and all four mountains, at 2560x1440 with FXAA and 16x anisotropic
@@ -62,6 +66,12 @@ administrator prompt) and means you accept Microsoft's Visual Studio licence ter
 at the commit in `sdk\BASE_COMMIT.txt`, applies `sdk\rexglue-tfu.patch` and the `tools\Patch-Sdk*.ps1` edits, lets
 the SDK generate C++ from the game program on your PC and compiles it together with `app\src` (crash reporter,
 audio fix, cheat menu). `app\sws_manifest.toml` lists the function addresses the SDK's analysis needs to be told.
+
+## Releases
+Push a tag like `v1.0.0` and `.github/workflows/release.yml` publishes the release: `tools/Package-Release.sh` packs
+`launcher\*` with `recomplauncher.json` at the top of the zip and this commit's source as `sws-bundle.zip`, so every
+release builds exactly its own source (nothing is fetched from this repository at setup time), and `setup/build.sh`
+builds the setup tool.
 
 ## Credits
 Recompilation, fixes and cheat menu: Hayden (DuckyNerdball). Target Limited Edition support: this fork.

@@ -6,37 +6,77 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your Shaun White Snowboarding Xbox 360 disc image (.iso)",
-      "formats": [{ "type": "file", "extensions": ["iso"] }],
-      "check": { "ids": ["5553081E"] }
+      "label": "Your Shaun White Snowboarding Xbox 360 disc image (.iso): retail or Target Limited Edition, no title update",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso"
+          ]
+        }
+      ],
+      "check": {
+        "ids": [
+          "5553081E"
+        ]
+      }
     }
   ],
   "prepare": {
-    "program": ["Prepare.cmd"],
-    "args": ["-Launcher", "-InstallDir", "{install}", "-Iso:{input:game}", "-Branch", "main"],
+    "program": [
+      "Prepare.cmd"
+    ],
+    "args": [
+      "-Launcher",
+      "-InstallDir",
+      "{install}",
+      "-Iso:{input:game}"
+    ],
     "label": "Building the game from your disc (10 minutes on a fast PC, longer on a slow one)",
     "options": [
       {
         "id": "build_tools",
         "label": "Build tools: Visual Studio Build Tools, LLVM and Git",
         "note": "Needed to build the game on your PC. Installed only if missing (about 10 GB); Windows asks for administrator approval once.",
-        "os": ["windows"],
+        "os": [
+          "windows"
+        ],
         "required": true,
-        "args": ["-AcceptVsLicense"],
-        "license": { "name": "Microsoft Visual Studio license terms", "url": "https://visualstudio.microsoft.com/license-terms/" }
+        "args": [
+          "-AcceptVsLicense"
+        ],
+        "license": {
+          "name": "Microsoft Visual Studio license terms",
+          "url": "https://visualstudio.microsoft.com/license-terms/"
+        }
       }
     ],
-    "done": ["{install}/sws_ready.txt"],
+    "done": [
+      "{install}/sws_ready.txt"
+    ],
     "keeps_copy": true
   },
   "start": {
-    "program": ["Play.cmd"]
+    "program": [
+      "Play.cmd"
+    ]
   },
   "folders": {
-    "game": [{ "path": "{install}/src" }],
-    "logs": [{ "path": "{install}/src/logs" }]
+    "game": [
+      {
+        "path": "{install}/src"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}/src/logs"
+      }
+    ]
   },
-  "saves": ["{install}/userdata", "{install}/src/app/out/build/win-amd64-relwithdebinfo/sws_cheats.cfg"],
+  "saves": [
+    "{install}/userdata",
+    "{install}/src/app/out/build/win-amd64-relwithdebinfo/sws_cheats.cfg"
+  ],
   "settings": [
     {
       "id": "picture",
@@ -44,9 +84,27 @@
       "help": "Sharp renders four times the console's pixels. Fast is the console's 720p, for slower graphics cards.",
       "in": "args",
       "choices": [
-        { "label": "Sharp (1440p + FXAA)", "args": ["sharp"] },
-        { "label": "Fast (720p + FXAA)", "args": ["fast"] }
+        {
+          "label": "Sharp (1440p + FXAA)",
+          "args": [
+            "sharp"
+          ]
+        },
+        {
+          "label": "Fast (720p + FXAA)",
+          "args": [
+            "fast"
+          ]
+        }
       ]
     }
-  ]
+  ],
+  "system": {
+    "minimum": {
+      "os": "Windows 10/11 x64",
+      "cpu": "A CPU with AVX2",
+      "storage": "15 GB"
+    },
+    "notes": "Builds the game on your PC the first time (about 9 minutes on a 16-thread PC, longer on slower ones). Needs an internet connection for the build tools and the ReXGlue SDK."
+  }
 }

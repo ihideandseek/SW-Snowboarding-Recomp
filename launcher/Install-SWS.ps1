@@ -243,6 +243,35 @@ if (Test-Path $dev) {
     $Src = (Get-Content -LiteralPath $dev -TotalCount 1).Trim()
     if (-not (Test-Path (Join-Path $Src 'tools\Setup-SWSRecomp.ps1'))) { Fail "sws_src.txt points at '$Src', which is not an sws-recomp checkout." 6 }
     Note "Using the existing checkout $Src (sws_src.txt)"
+} elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'sws-bundle.zip')) {
+    # A release download carries the project source as sws-bundle.zip (tools/Package-Release.sh), so a release always
+    # builds its own source and never fetches newer code by itself (RecompLauncher: no self-update under the launcher).
+    # It is unpacked into src only when its version differs; build output, the SDK and the game files are not in it.
+    $bundle = Join-Path $PSScriptRoot 'sws-bundle.zip'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($bundle)
+    try {
+        $entry = $zip.GetEntry('sws_bundled.txt')
+        if (-not $entry) { Fail 'sws-bundle.zip has no sws_bundled.txt: the download is damaged. Install the game again.' 6 }
+        $r = New-Object IO.StreamReader($entry.Open()); $want = $r.ReadLine().Trim(); $r.Close()
+        $stampFile = Join-Path $Src 'sws_bundled.txt'
+        $have = if (Test-Path -LiteralPath $stampFile) { (Get-Content -LiteralPath $stampFile -TotalCount 1).Trim() } else { '' }
+        if ($have -ne $want -or -not (Test-Path (Join-Path $Src 'tools\Setup-SWSRecomp.ps1'))) {
+            Progress 0.03 'Unpacking the project source'
+            Note "Unpacking the bundled source ($want) into $Src"
+            Remove-Item -LiteralPath $stampFile -Force -ErrorAction SilentlyContinue   # an unpack cut short is redone next time
+            $sep = [IO.Path]::DirectorySeparatorChar
+            $full = [IO.Path]::GetFullPath($Src).TrimEnd($sep) + $sep
+            foreach ($e in $zip.Entries) {
+                if ($e.Name -eq '' -or $e.FullName -eq 'sws_bundled.txt') { continue }
+                $dst = [IO.Path]::GetFullPath((Join-Path $Src $e.FullName))
+                if (-not $dst.StartsWith($full, [StringComparison]::OrdinalIgnoreCase)) { continue }
+                New-Item -ItemType Directory -Force (Split-Path -Parent $dst) | Out-Null
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dst, $true)
+            }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $stampFile, $true)
+        } else { Note "Bundled source $want is already unpacked" }
+    } finally { $zip.Dispose() }
 } elseif (Test-Path -LiteralPath (Join-Path $Src 'sws_bundled.txt')) {
     # SWS-Setup.exe unpacked the source it carries into src: nothing to download.
     Note "Using the source bundled with SWS-Setup.exe ($((Get-Content -LiteralPath (Join-Path $Src 'sws_bundled.txt') -TotalCount 1).Trim()))"

@@ -1,7 +1,8 @@
 Shaun White Snowboarding (Xbox 360) - PC recompilation, setup package
 
 This package contains no game files and no game program. It builds the game on your PC from your own
-Xbox 360 disc image (.iso) of Shaun White Snowboarding (retail disc, title ID 5553081E, no title update).
+Xbox 360 disc image (.iso) of Shaun White Snowboarding: the retail disc or the Target Limited Edition disc
+(title ID 5553081E, no title update).
 
 With RecompLauncher: install, give it your disc image on the setup screen, wait for the build, press Play.
 By hand:  Prepare.cmd -Iso:D:\path\shaunwhite.iso     then     Play.cmd

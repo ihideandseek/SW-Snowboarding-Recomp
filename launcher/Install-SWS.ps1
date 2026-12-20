@@ -243,6 +243,9 @@ if (Test-Path $dev) {
     $Src = (Get-Content -LiteralPath $dev -TotalCount 1).Trim()
     if (-not (Test-Path (Join-Path $Src 'tools\Setup-SWSRecomp.ps1'))) { Fail "sws_src.txt points at '$Src', which is not an sws-recomp checkout." 6 }
     Note "Using the existing checkout $Src (sws_src.txt)"
+} elseif (Test-Path -LiteralPath (Join-Path $Src 'sws_bundled.txt')) {
+    # SWS-Setup.exe unpacked the source it carries into src: nothing to download.
+    Note "Using the source bundled with SWS-Setup.exe ($((Get-Content -LiteralPath (Join-Path $Src 'sws_bundled.txt') -TotalCount 1).Trim()))"
 } else {
     Progress 0.03 'Downloading the project source'
     $env:GIT_TERMINAL_PROMPT = '0'   # never wait for a password in a windowless step
@@ -262,7 +265,8 @@ if (Test-Path $dev) {
     if ($LASTEXITCODE -ne 0) { Fail "Version '$Branch' was not found in the source." 6 }
     git -C $Src merge --ff-only "origin/$Branch" 2>$null | Out-Null   # a branch moves forward; a tag has nothing to merge
 }
-$commit = (git -C $Src rev-parse HEAD 2>$null | Select-Object -First 1)
+$bundled = Join-Path $Src 'sws_bundled.txt'
+$commit = if (Test-Path -LiteralPath $bundled) { (Get-Content -LiteralPath $bundled -TotalCount 1).Trim() } else { (git -C $Src rev-parse HEAD 2>$null | Select-Object -First 1) }
 $Exe  = Join-Path $Src 'app\out\build\win-amd64-relwithdebinfo\sws.exe'
 $Game = Join-Path $Src 'game\default.xex'
 $Run  = Join-Path $Src 'Play.cmd'

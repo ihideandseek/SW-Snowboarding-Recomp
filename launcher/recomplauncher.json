@@ -106,8 +106,8 @@
     },
     {
       "id": "unlock",
-      "label": "Unlock everything",
-      "help": "Unlocks every board, outfit and item, gives all focus powers and sets your money to 1,234,567, on every start. Turn it off to play normally; what was unlocked stays unlocked.",
+      "label": "Base game + (unlock everything)",
+      "help": "Unlocks every board, outfit and item, gives all focus powers, sets your money to 1,234,567 and lets every unlock, mountain and requirement check pass, on every start. On the Target Limited Edition disc that opens the Target mountain. It skips the game's normal progression: turn it off to play the base game. What was unlocked stays unlocked.",
       "in": "args",
       "choices": [
         {

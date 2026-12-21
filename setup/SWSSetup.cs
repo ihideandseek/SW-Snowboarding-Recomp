@@ -123,7 +123,7 @@ class SetupForm : Form
         pictureRow.Controls.Add(pictureBox); pictureRow.Controls.Add(mnkCheck);
         body.Controls.Add(pictureRow, 0, row); body.SetColumnSpan(pictureRow, 3);
         row++;
-        Style(unlockCheck, "Base game +  (everything unlocked: all boards, gear and focus powers, plus money, on every start)");
+        Style(unlockCheck, "Base game +  (everything unlocked: boards, gear, focus powers, money and the Target mountain, on every start)");
         unlockCheck.Margin = new Padding(0, S(8), 0, 0);
         body.Controls.Add(unlockCheck, 0, row); body.SetColumnSpan(unlockCheck, 3);
         row++;
@@ -519,7 +519,7 @@ class SetupForm : Form
         args.Append(" -Scale ").Append(Preset == "fast" ? "1" : Preset == "ultra" ? "3" : "2").Append(" -NoXmaDiag");
         args.Append(" -UserData ").Append(Quote(Path.Combine(dir, "userdata")));
         if (mnkCheck.Checked) args.Append(" -Mnk");
-        if (unlockCheck.Checked) args.Append(" -Cheat money,unlock,powers");   // the cheat menu's 'unlock everything', on every start
+        if (unlockCheck.Checked) args.Append(" -Cheat money,unlock,powers,items,mtn,req");   // the cheat menu's 'unlock everything', on every start
         try {
             Process.Start(new ProcessStartInfo("powershell.exe", args.ToString()) {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.Combine(dir, "src") });
@@ -972,7 +972,7 @@ class ModeDialog : Form
             Text = "BASE GAME - the normal game: earn money, unlock boards and gear, and work your way up." };
         var plus = new Label { AutoSize = false, Location = new Point(S(30), S(132)), Size = new Size(S(560), S(70)), BackColor = Theme.Paper,
             Text = "BASE GAME + - everything unlocked from the start: all boards, gear and focus powers, and money. " +
-                   "(The Target-exclusive mountain and gear aren't available yet.) You can switch later with the Base game + tick." };
+                   "On the Target Limited Edition disc it also opens the Target mountain. You can switch later with the Base game + tick." };
         var a = new FlatButton { Text = "BASE GAME", Badge = "A", Kind = FlatButton.Style.Accent, Size = new Size(S(240), S(54)), Location = new Point(S(30), S(232)) };
         var y = new FlatButton { Text = "BASE GAME +", Badge = "Y", Kind = FlatButton.Style.Primary, Size = new Size(S(260), S(54)), Location = new Point(S(330), S(232)) };
         a.Click += (o, e) => { PlusChosen = false; DialogResult = DialogResult.OK; };

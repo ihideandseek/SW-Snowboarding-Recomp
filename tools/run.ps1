@@ -17,7 +17,7 @@
 #   -NoDareFix       turn the third music fix off (the game's stream feed throttle is written off when it can never clear)
 #   -UserData <dir>  keep saves and settings in this folder instead of run\userdata (the launcher package uses it)
 #   -Extra ...       extra switches passed straight to the game
-#   -Cheat list      cheats applied on every start, as SWS_CHEAT: money,unlock,powers is 'unlock everything'
+#   -Cheat list      cheats applied on every start, as SWS_CHEAT: money,unlock,powers,items,mtn,req is Base game + (unlock everything)
 #                    (a SWS_CHEAT already set by Play.cmd is kept)
 param([int]$Scale = 2, [ValidateSet('none','fxaa','fxaa_extreme')][string]$Aa = 'fxaa', [string]$Profile = '', [ValidateSet('none','fast','some','full')][string]$Readback = 'none',
       [switch]$Rov, [switch]$NoRptr, [switch]$Mnk, [switch]$GpuDebug, [switch]$Diag, [switch]$NoXmaDiag, [switch]$AudioDiag, [switch]$NoXmaFix, [switch]$NoXmaCarry, [switch]$NoDareFix, [string]$UserData = '', [string[]]$Extra = @(), [string]$Cheat = '')

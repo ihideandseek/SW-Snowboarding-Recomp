@@ -810,6 +810,10 @@ void AutoParse() {
     g_auto.powers = v.find(",powers,") != std::string::npos;
     if (v.find(",focus,") != std::string::npos) g_full_focus = true;
     if (v.find(",req,") != std::string::npos) g_pass_requirements = true;
+    // Base game + (the launchers' "unlock everything" start option) adds these two: together with req they open the
+    // Target Limited Edition's mountain on a new save (seen 2026-12-21: unlock + items + mtn + req showed it).
+    if (v.find(",items,") != std::string::npos) g_pass_items = true;
+    if (v.find(",mtn,") != std::string::npos) g_pass_mountains = true;
     if (v.find(",oob,") != std::string::npos) g_no_oob = true;
     if (v.find(",nodeath,") != std::string::npos) g_no_death = true;
     if (v.find(",hud,") != std::string::npos) g_hud = 2;

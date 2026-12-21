@@ -31,7 +31,10 @@ $log  = Join-Path $Repo "logs\run_$t.log"
 $udr  = if ($UserData) { $UserData.TrimEnd('\', '/') } else { Join-Path $Repo ('run\userdata' + $(if ($Profile) { "_$Profile" } else { '' })) }
 New-Item -ItemType Directory -Force $udr, (Join-Path $Repo 'logs') | Out-Null
 $a = @('--gpu_plugin','xenos','--game_data_root',(Join-Path $Repo 'game'),'--log_file',$log,'--log_flush_interval','1',
-       "--resolution_scale=$Scale", "--anisotropic_override=$Aniso", '--user_data_root', $udr) + $Extra
+       "--resolution_scale=$Scale", "--anisotropic_override=$Aniso",
+       # Bigger texture cache (SDK default 384 / 768 MB): at 2x-3x resolution textures in view may be thrown out and
+       # reloaded (suspected cause of the blinking bindings and some hitches). Any card the higher picture settings make sense on has the memory.
+       "--texture_cache_memory_limit_soft=1024", "--texture_cache_memory_limit_hard=2048", '--user_data_root', $udr) + $Extra
 if ($Upscale -ne 'bilinear') { $a += @("--present_effect=$Upscale") }
 if ($Aa -ne 'none') { $a += @("--swap_post_effect=$Aa") }   # anti-aliasing on the final image (same switch the TFU2 recomp uses)
 if (-not $NoRptr) { $a += @('--rptr_writeback_per_packet=true') }   # SDK cvar from tools\Patch-SdkRptr.ps1

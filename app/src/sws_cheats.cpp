@@ -72,6 +72,8 @@
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -79,6 +81,7 @@
 #include <vector>
 
 #include <imgui.h>
+#include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
@@ -131,6 +134,7 @@ std::atomic<uint32_t> g_false_items{0}, g_false_mountains{0}, g_false_requiremen
 std::atomic<uint32_t> g_rider_focus{0};          // the local rider's FocusComponent (learned in the sub_827E0B68 hook)
 std::atomic<uint32_t> g_focus_syncs{0};
 std::atomic<bool> g_no_oob{false}, g_no_death{false};
+std::atomic<bool> g_vsync{true}, g_mute{false};   // live SDK settings (rex::cvar), re-applied at start
 std::atomic<int> g_shader_overlay{1};             // shader building indicator: 0 off, 1 while building, 2 always
 std::atomic<int> g_hud{0};                        // power-controls overlay: 0 off, 1 top left, 2 top right, 3 bottom left, 4 bottom right
 std::atomic<uint32_t> g_oob_seen{0}, g_oob_blocked{0}, g_death_seen{0}, g_death_blocked{0};
@@ -750,7 +754,8 @@ std::string PushText() {
 struct Setting { const char* key; std::atomic<bool>* flag; };
 const Setting kSettings[] = {{"keep_powers", &g_keep_powers}, {"full_focus", &g_full_focus}, {"pass_items", &g_pass_items},
                              {"pass_mountains", &g_pass_mountains}, {"pass_requirements", &g_pass_requirements},
-                             {"no_oob", &g_no_oob}, {"no_death", &g_no_death}, {"boost_hold", &g_boost_hold}};
+                             {"no_oob", &g_no_oob}, {"no_death", &g_no_death}, {"boost_hold", &g_boost_hold},
+                             {"vsync", &g_vsync}, {"mute", &g_mute}};
 std::string SettingsPath() {
   char exe[MAX_PATH] = {}; GetModuleFileNameA(nullptr, exe, MAX_PATH);
   std::string p = exe; const size_t cut = p.find_last_of("\\/");
@@ -786,7 +791,8 @@ bool Foreground() { DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(
 struct Item {
   std::string label;                       // header line when run is empty
   std::function<void()> run;
-  std::function<std::string()> state;      // text shown to the right, may be empty
+  std::function<std::string()> state;      // value shown on the row (up to "   (") and in full in the panel; may be empty
+  std::string desc;                        // what it does, shown on the right
 };
 std::string OnOff(const std::atomic<bool>& b) { return b.load() ? "ON" : "off"; }
 std::string OnOffSeen(const std::atomic<bool>& b, const std::atomic<uint32_t>& seen, const std::atomic<uint32_t>& was_false) {
@@ -823,7 +829,7 @@ std::string HudText() {
 }
 
 // ---- unattended: SWS_CHEAT / SWS_STATUS ----
-struct AutoCheat { bool money = false, unlock = false, powers = false, any = false; double next = 0; int status_every = 0; double next_status = 0; };
+struct AutoCheat { bool money = false, unlock = false, powers = false, powers_done = false, any = false; double next = 0; int status_every = 0; double next_status = 0; };
 AutoCheat g_auto;
 void AutoParse() {
   if (const char* s = std::getenv("SWS_CHEAT"); s && s[0]) {
@@ -851,9 +857,19 @@ void AutoTick() {
   const double t = SwsNow();
   if (g_auto.any && t >= g_auto.next) {
     g_auto.next = t + 1.0;
-    if (g_auto.money && MoneySet(1234567.0f)) g_auto.money = false;
-    if (g_auto.unlock) { const LockInfo r = Locks(true, true); if (r.ok && r.slots) { REXLOG_INFO("sws cheats: auto unlock - {} of {} were locked", r.locked, r.slots); g_auto.unlock = false; } }
-    if (g_auto.powers && GivePowers() && Rider()) g_auto.powers = false;   // keep trying until the live rider has them too
+    // Base game + keeps its state instead of applying it once: the first build did it at the title screen, one second
+    // after start, and loading the save then put the locks and the money back (run_20261221_003532.log). So every
+    // second: unlock again whatever is locked, and top the money up when it is low. Focus powers are kept by
+    // g_keep_powers, which re-applies them whenever the game updates them.
+    if (g_auto.money) {
+      float cur = 0;
+      if (MoneyAddr(&cur) && cur < 1000000.0f) MoneySet(1234567.0f);
+    }
+    if (g_auto.unlock) {
+      const LockInfo r = Locks(false, false);
+      if (r.ok && r.locked) { Locks(true, false); REXLOG_INFO("sws cheats: Base game + unlocked {} of {} items", r.locked, r.slots); }
+    }
+    if (g_auto.powers && !g_auto.powers_done && Rider() && SaveBlock() && GivePowers()) g_auto.powers_done = true;
   }
   if (g_auto.status_every && t >= g_auto.next_status) {
     g_auto.next_status = t + g_auto.status_every;
@@ -884,6 +900,15 @@ void QuitGame() {
   EnumWindows(CloseOwnWindow, LPARAM(GetCurrentProcessId()));
 }
 
+// Fonts for the menu, loaded by SwsConfigureFonts (the SDK's OnConfigureFonts hook) from Windows' own fonts: Impact is
+// the closest to the game's stencil capitals, Segoe UI Semibold reads well at a distance. Baked large; drawn at any
+// smaller size. The SDK's ProggyTiny stays the default font for its own overlays. nullptr = fall back to the current font.
+ImFont* g_font_text = nullptr;
+ImFont* g_font_display = nullptr;
+ImFont* TextFont() { return g_font_text ? g_font_text : ImGui::GetFont(); }
+ImFont* DisplayFont() { return g_font_display ? g_font_display : TextFont(); }
+ImVec2 TextSize(ImFont* f, float size, const char* t) { return f->CalcTextSizeA(size, FLT_MAX, 0.0f, t); }
+
 // ---- the menu's look: the game's own menus (white snowy panel, black brush strokes, stencil capitals, pad badges) ----
 constexpr ImU32 kInk = IM_COL32(16, 16, 16, 255), kPaper = IM_COL32(238, 238, 236, 248), kSmoke = IM_COL32(95, 95, 95, 255);
 constexpr ImU32 kPadA = IM_COL32(76, 175, 60, 255), kPadB = IM_COL32(214, 44, 40, 255);
@@ -904,63 +929,169 @@ void Brush(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col) {
 void Badge(ImDrawList* dl, ImVec2 c, float r, ImU32 col, const char* letter) {
   dl->AddCircleFilled(c, r, IM_COL32(235, 235, 235, 255));
   dl->AddCircleFilled(c, r * 0.84f, col);
-  const float fs = r * 1.15f;
-  const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, letter);
-  dl->AddText(ImGui::GetFont(), fs, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), IM_COL32_WHITE, letter);
+  const float fs = r * 1.25f;
+  const ImVec2 ts = TextSize(DisplayFont(), fs, letter);
+  dl->AddText(DisplayFont(), fs, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), IM_COL32_WHITE, letter);
+}
+
+// ---- settings the in-game menu shares with SWS-Setup.exe (%LOCALAPPDATA%\SWSBR\setup.ini): used at the next start ----
+std::string LauncherIniPath() {
+  char b[MAX_PATH] = {};
+  const DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", b, MAX_PATH);
+  return (n && n < MAX_PATH) ? std::string(b) + "\\SWSBR\\setup.ini" : std::string();
+}
+std::string IniGet(const char* key, const char* def) {
+  std::ifstream f(LauncherIniPath()); std::string line; const std::string k = std::string(key) + "=";
+  while (std::getline(f, line)) if (line.rfind(k, 0) == 0) return line.substr(k.size());
+  return def;
+}
+void IniSet(const char* key, const std::string& value) {
+  const std::string path = LauncherIniPath();
+  if (path.empty()) return;
+  std::vector<std::string> lines; bool found = false; const std::string k = std::string(key) + "=";
+  {
+    std::ifstream f(path); std::string line;
+    while (std::getline(f, line)) { if (line.rfind(k, 0) == 0) { line = k + value; found = true; } lines.push_back(line); }
+  }
+  if (!found) lines.push_back(k + value);
+  CreateDirectoryA(path.substr(0, path.find_last_of('\\')).c_str(), nullptr);
+  std::ofstream o(path, std::ios::trunc);
+  for (const auto& l : lines) o << l << '\n';
+}
+// Cycles a setup.ini value through `order` (the first entry is the default).
+void IniCycle(const char* key, std::initializer_list<const char*> order) {
+  const std::string cur = IniGet(key, *order.begin());
+  auto it = std::find_if(order.begin(), order.end(), [&](const char* o) { return cur == o; });
+  IniSet(key, (it == order.end() || std::next(it) == order.end()) ? *order.begin() : *std::next(it));
+}
+std::string PictureText() {
+  const std::string p = IniGet("picture", "sharp");
+  if (p == "fast") return "Fast - 720p";
+  if (p == "ultra") return "Ultra - 4K";
+  return "Sharp - 1440p";
+}
+std::string AaText() {
+  const std::string a = IniGet("aa", "fxaa");
+  if (a == "fxaa_extreme") return "FXAA extreme";
+  if (a == "none") return "off";
+  return "FXAA";
+}
+std::string IniOnOff(const char* key) { return IniGet(key, "0") == "1" ? "ON" : "off"; }
+
+// ---- live SDK settings (rex::cvar), kept in sws_cheats.cfg and re-applied at start ----
+void ApplyLive() {
+  rex::cvar::SetFlagByName("vsync", g_vsync.load() ? "true" : "false");
+  rex::cvar::SetFlagByName("audio_mute", g_mute.load() ? "true" : "false");
 }
 
 class Menu final : public rex::ui::ImGuiDialog {
  public:
   explicit Menu(rex::ui::ImGuiDrawer* d) : ImGuiDialog(d) {
-    items_ = {
-      {"EVERYTHING", nullptr, nullptr},
-      {"Unlock everything (money, locked items, focus powers, item + mountain checks)", [] { UnlockEverything(); }, nullptr},
-      {"MONEY", nullptr, nullptr},
-      {"Add $10,000", [] { MoneyAdd(10000.0f); }, MoneyText},
-      {"Add $100,000", [] { MoneyAdd(100000.0f); }, nullptr},
-      {"Set to $9,999,999", [] { MoneySet(9999999.0f); }, nullptr},
-      {"FOCUS POWERS", nullptr, nullptr},
-      {"Give all focus powers now", [] { GivePowers(); }, PowersText},
-      {"Keep all focus powers (re-applied whenever the game updates them)", [] { g_keep_powers = !g_keep_powers; if (g_keep_powers) GivePowers(); }, [] { return OnOff(g_keep_powers); }},
-      {"Focus meter always full", [] { g_full_focus = !g_full_focus; }, [] { return OnOff(g_full_focus); }},
-      {"Speed Boost pushes uphill too (off / on / strong)", [] { g_boost = (g_boost.load() + 1) % 3; }, BoostText},
-      {"   ...going up it keeps your heading; the left stick turns it", [] { g_boost_hold = !g_boost_hold; }, [] { return OnOff(g_boost_hold); }},
-      {"Force Push: click the right stick (or F7) with Focus on (off / on / strong)", [] { g_push_power = (g_push_power.load() + 1) % 3; }, PushText},
-      {"Power controls on screen (use again to move it / turn it off)", [] { g_hud = (g_hud.load() + 1) % 5; }, HudText},
-      {"OTHER RIDERS", nullptr, nullptr},
-      {"How many riders are on the mountain (normal / 2x / 3x)", [] { g_riders = g_riders.load() % 3 + 1; }, RidersText},
-      {"BOUNDARIES", nullptr, nullptr},
-      {"No out-of-bounds countdown in challenges", [] { g_no_oob = !g_no_oob; }, [] { return OnOffBlocked(g_no_oob, g_oob_seen, g_oob_blocked); }},
-      {"Ignore kill / respawn requests (untested: pits, leaving the world)", [] { g_no_death = !g_no_death; }, [] { return OnOffBlocked(g_no_death, g_death_seen, g_death_blocked); }},
-      {"UNLOCKS", nullptr, nullptr},
-      {"Unlock all locked items now", [] { const LockInfo r = Locks(true, true); REXLOG_INFO("sws cheats: unlock all - {} of {} were locked", r.locked, r.slots); }, LocksText},
-      {"Item-unlocked checks always pass", [] { g_pass_items = !g_pass_items; }, [] { return OnOffSeen(g_pass_items, g_seen_items, g_false_items); }},
-      {"EXPERIMENTAL (may skip or break progression; use a throwaway save)", nullptr, nullptr},
-      {"Mountain-available checks always pass", [] { g_pass_mountains = !g_pass_mountains; }, [] { return OnOffSeen(g_pass_mountains, g_seen_mountains, g_false_mountains); }},
-      {"Requirement checks always pass (challenges)", [] { g_pass_requirements = !g_pass_requirements; }, [] { return OnOffSeen(g_pass_requirements, g_seen_requirements, g_false_requirements); }},
-      {"DISPLAY", nullptr, nullptr},
-      {"Shader building indicator (off / while building / always)", [] { g_shader_overlay = (g_shader_overlay.load() + 1) % 3; }, ShaderOverlayText},
-      {"GAME", nullptr, nullptr},
-      {"Quit the game (saves these settings; save your progress in the game first)", [] { QuitGame(); }, nullptr},
-    };
+    const char* next = " Takes effect the next time you start the game from SWS-Setup.exe or its desktop shortcut.";
+    tabs_.push_back({"CHEATS", {
+      {"EVERYTHING", nullptr, nullptr, ""},
+      {"Unlock everything", [] { UnlockEverything(); }, nullptr,
+       "Sets your money to $9,999,999, unlocks all 13 locked items, gives all four focus powers and makes every item and "
+       "mountain check pass. Use it while you are on a mountain with your save loaded."},
+      {"MONEY", nullptr, nullptr, ""},
+      {"Add $10,000", [] { MoneyAdd(10000.0f); }, MoneyText, "Adds $10,000 to the money you have now."},
+      {"Add $100,000", [] { MoneyAdd(100000.0f); }, MoneyText, "Adds $100,000 to the money you have now."},
+      {"Set to $9,999,999", [] { MoneySet(9999999.0f); }, MoneyText, "Sets your money to $9,999,999."},
+      {"FOCUS POWERS", nullptr, nullptr, ""},
+      {"Give all focus powers now", [] { GivePowers(); }, PowersText,
+       "Gives you all four focus powers (Power Shove, Speed Boost, Big Air and the fourth) on your save and on your rider."},
+      {"Keep all focus powers", [] { g_keep_powers = !g_keep_powers; if (g_keep_powers) GivePowers(); }, [] { return OnOff(g_keep_powers); },
+       "Gives the focus powers back whenever the game updates them, so they stay after loading or changing mountain."},
+      {"Focus meter always full", [] { g_full_focus = !g_full_focus; }, [] { return OnOff(g_full_focus); },
+       "Keeps the focus meter full, so you can use powers as often as you like."},
+      {"Speed Boost uphill", [] { g_boost = (g_boost.load() + 1) % 3; }, BoostText,
+       "Off / on / strong. With Focus on, pushing the left stick forward adds speed, even going uphill."},
+      {"Keep heading uphill", [] { g_boost_hold = !g_boost_hold; }, [] { return OnOff(g_boost_hold); },
+       "While a Speed Boost carries you uphill, keeps your direction instead of letting gravity turn you downhill. "
+       "The left stick turns."},
+      {"Force Push", [] { g_push_power = (g_push_power.load() + 1) % 3; }, PushText,
+       "Off / on / strong. With Focus on, a short click of the right stick (or F7) knocks nearby riders away, like a "
+       "snowball hit."},
+      {"OTHER RIDERS", nullptr, nullptr, ""},
+      {"Riders on the mountain", [] { g_riders = g_riders.load() % 3 + 1; }, RidersText,
+       "Normal / 2x / 3x as many free riders as the game would normally put on the mountain."},
+      {"BOUNDARIES", nullptr, nullptr, ""},
+      {"No out-of-bounds countdown", [] { g_no_oob = !g_no_oob; }, [] { return OnOffBlocked(g_no_oob, g_oob_seen, g_oob_blocked); },
+       "In challenges, leaving the course no longer starts the countdown that ends the challenge."},
+      {"Ignore kill / respawn", [] { g_no_death = !g_no_death; }, [] { return OnOffBlocked(g_no_death, g_death_seen, g_death_blocked); },
+       "Untested. Ignores the game's requests to make you fall and respawn (pits, leaving the world)."},
+      {"UNLOCKS", nullptr, nullptr, ""},
+      {"Unlock all locked items now", [] { const LockInfo r = Locks(true, true); REXLOG_INFO("sws cheats: unlock all - {} of {} were locked", r.locked, r.slots); }, LocksText,
+       "Unlocks the 13 items the game keeps locked (boards, outfits and gear) on the save you have loaded."},
+      {"Item checks always pass", [] { g_pass_items = !g_pass_items; }, [] { return OnOffSeen(g_pass_items, g_seen_items, g_false_items); },
+       "Whenever the game asks whether an item is unlocked, the answer is yes."},
+      {"EXPERIMENTAL", nullptr, nullptr, ""},
+      {"Mountain checks always pass", [] { g_pass_mountains = !g_pass_mountains; }, [] { return OnOffSeen(g_pass_mountains, g_seen_mountains, g_false_mountains); },
+       "Whenever the game asks whether a mountain is available, the answer is yes. May skip progression: use a save "
+       "you don't mind changing."},
+      {"Requirement checks always pass", [] { g_pass_requirements = !g_pass_requirements; }, [] { return OnOffSeen(g_pass_requirements, g_seen_requirements, g_false_requirements); },
+       "Whenever the game asks whether a challenge or story requirement is met, the answer is yes. Together with the "
+       "other checks this opened the Target mountain. May skip progression: use a save you don't mind changing."},
+    }});
+    tabs_.push_back({"VIDEO", {
+      {"PICTURE", nullptr, nullptr, ""},
+      {"Resolution", [] { IniCycle("picture", {"sharp", "ultra", "fast"}); }, PictureText,
+       std::string("Sharp renders 1440p (4x the console's pixels). Ultra renders 4K (9x), for fast graphics cards. Fast is "
+                   "the console's 720p, for slower ones.") + next},
+      {"Edge smoothing", [] { IniCycle("aa", {"fxaa", "fxaa_extreme", "none"}); }, AaText,
+       std::string("Smooths jagged edges on the final picture. FXAA extreme smooths more but softens the image a little.") + next},
+      {"V-sync", [] { g_vsync = !g_vsync; ApplyLive(); SettingsSave(); }, [] { return OnOff(g_vsync); },
+       "Waits for your screen's refresh, so the picture doesn't tear. Takes effect immediately. Turning it off can "
+       "make the game run unevenly."},
+      {"ON SCREEN", nullptr, nullptr, ""},
+      {"Shader building indicator", [] { g_shader_overlay = (g_shader_overlay.load() + 1) % 3; }, ShaderOverlayText,
+       "Off / while building / always. A banner in the bottom-left corner while the game builds new graphics shaders "
+       "(they are kept for next time, so this happens less and less)."},
+    }});
+    tabs_.push_back({"AUDIO", {
+      {"SOUND", nullptr, nullptr, ""},
+      {"Mute all sound", [] { g_mute = !g_mute; ApplyLive(); SettingsSave(); }, [] { return OnOff(g_mute); },
+       "Silences the game. Takes effect immediately. For music and effects volume, use the game's own audio options."},
+    }});
+    tabs_.push_back({"CONTROLS", {
+      {"INPUT", nullptr, nullptr, ""},
+      {"Keyboard and mouse as the controller", [] { IniSet("mnk", IniGet("mnk", "0") == "1" ? "0" : "1"); }, [] { return IniOnOff("mnk"); },
+       std::string("Plays with keyboard and mouse in place of a controller.") + next},
+      {"Power controls on screen", [] { g_hud = (g_hud.load() + 1) % 5; }, HudText,
+       "Shows the focus-power buttons in a corner of the screen. Use again to move it to another corner, or turn it off."},
+    }});
+    tabs_.push_back({"GAME", {
+      {"PLAY", nullptr, nullptr, ""},
+      {"Base game +", [] { IniSet("unlock", IniGet("unlock", "0") == "1" ? "0" : "1"); }, [] { return IniOnOff("unlock"); },
+       std::string("Everything unlocked on every start: boards, gear, focus powers and money, and every unlock, mountain "
+                   "and requirement check passes (on the Target disc this opens the Target mountain). Skips the game's "
+                   "normal progression.") + next},
+      {"GAME", nullptr, nullptr, ""},
+      {"Quit the game", [] { QuitGame(); }, nullptr,
+       "Closes the game. These settings are saved; save your progress in the game first."},
+    }});
     // Developer runs only (tools\run.ps1): this item stops every thread for a moment to read its stack.
     if (g_dev_log) {
-      items_.push_back({"DIAGNOSTICS", nullptr, nullptr});
-      items_.push_back({"Mark in the log: the music just stopped (also writes thread stacks)", [] { REXLOG_INFO("sws MARK music-stopped t={:.1f}", SwsNow()); SwsXmaSnapshot("mark"); BsDumpThreads("music"); }, nullptr});
+      tabs_[0].items.push_back({"DIAGNOSTICS", nullptr, nullptr, ""});
+      tabs_[0].items.push_back({"Mark: the music just stopped", [] { REXLOG_INFO("sws MARK music-stopped t={:.1f}", SwsNow()); SwsXmaSnapshot("mark"); BsDumpThreads("music"); }, nullptr,
+                                "Writes a marker and every thread's stack to the log."});
     }
+    sel_.assign(tabs_.size(), 0);
   }
 
  protected:
   void OnDraw(ImGuiIO& io) override {
     (void)io;
     AutoTick();
-    constexpr WORD kUp = 0x0001, kDown = 0x0002, kStart = 0x0010, kBack = 0x0020, kL3 = 0x0040, kR3 = 0x0080, kA = 0x1000, kB = 0x2000;
+    constexpr WORD kUp = 0x0001, kDown = 0x0002, kStart = 0x0010, kBack = 0x0020, kL3 = 0x0040, kR3 = 0x0080,
+                   kLB = 0x0100, kRB = 0x0200, kA = 0x1000, kB = 0x2000;
     const bool fg = Foreground();
     PadState pad = fg ? ReadPad() : PadState{};
     const WORD now = pad.buttons, pressed = now & ~prev_, released = prev_ & ~now;
     prev_ = now;
     auto key = [&](int vk) { bool d = fg && (GetAsyncKeyState(vk) & 0x8000); bool e = d && !kdown_[vk]; kdown_[vk] = d; return e; };
     const bool k_toggle = key(VK_F9), k_up = key(VK_UP), k_down = key(VK_DOWN), k_ok = key(VK_RETURN), k_esc = key(VK_ESCAPE);
+    const bool k_prev = key('Q') || key(VK_PRIOR), k_next = key('E') || key(VK_NEXT) || key(VK_TAB);
     const bool k_push = key(VK_F7);
     bool open = g_open;
     const bool sticks = (now & (kL3 | kR3)) == (kL3 | kR3) && (pressed & (kL3 | kR3));
@@ -979,87 +1110,160 @@ class Menu final : public rex::ui::ImGuiDialog {
     DrawShaderIndicator();
     if (!open) return;
 
-    const int n = int(items_.size());
-    auto selectable = [&](int i) { return i >= 0 && i < n && bool(items_[i].run); };
-    if (!selectable(sel_)) { for (sel_ = 0; sel_ < n && !selectable(sel_); ++sel_) {} }
+    const int ntabs = int(tabs_.size());
+    if ((pressed & kLB) || k_prev) tab_ = (tab_ + ntabs - 1) % ntabs;
+    if ((pressed & kRB) || k_next) tab_ = (tab_ + 1) % ntabs;
+    std::vector<Item>& items = tabs_[tab_].items;
+    int& sel = sel_[tab_];
+    const int n = int(items.size());
+    auto selectable = [&](int i) { return i >= 0 && i < n && bool(items[i].run); };
+    if (!selectable(sel)) { for (sel = 0; sel < n && !selectable(sel); ++sel) {} }
     const int dy = ((pressed & kDown) || k_down) - ((pressed & kUp) || k_up);
-    if (dy) { int s = sel_; for (int step = 0; step < n; ++step) { s = (s + n + dy) % n; if (selectable(s)) break; } sel_ = s; }
+    if (dy) { int s = sel; for (int step = 0; step < n; ++step) { s = (s + n + dy) % n; if (selectable(s)) break; } sel = s; }
     int run = -1;
-    if (((pressed & kA) || k_ok) && !combo) run = sel_;
+    if (((pressed & kA) || k_ok) && !combo) run = sel;
 
+    // Full screen, sized from the window: the game's own menus are big and so is this.
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
-                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    const float W = vp->WorkSize.x, H = vp->WorkSize.y;
+    const float px = std::clamp(H * 0.027f, 15.0f, 64.0f);   // body text height in pixels (29 at 1080p, 58 at 4K)
+    ImGui::SetNextWindowPos(vp->WorkPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(vp->WorkSize, ImGuiCond_Always);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::ColorConvertU32ToFloat4(kPaper));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(kInk));
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kInk));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 2.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28.0f, 20.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 3.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(W * 0.05f, H * 0.05f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 2.0f));
     if (ImGui::Begin("##swsmenu", nullptr,
-                     ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse |
-                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove)) {
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoScrollWithMouse)) {
+      ImGui::PushFont(TextFont(), px);
       ImDrawList* dl = ImGui::GetWindowDrawList();
-      const float fs = ImGui::GetFontSize(), base = ImGui::GetStyle().FontSizeBase;
-      const float row_w = fs * 52.0f, state_x = fs * 34.0f;
+      const float fs = px;
+      ImFont* disp = DisplayFont();
+      const float dfs = px * 1.15f;   // Impact labels: a little bigger than body text
+      const ImVec2 o = ImGui::GetCursorScreenPos();
+      const float content_w = W * 0.90f, list_w = content_w * 0.56f, gap = content_w * 0.04f, panel_w = content_w - list_w - gap;
+      auto dtext = [&](ImDrawList* d, ImVec2 p, ImU32 c, const char* t, float size) { d->AddText(disp, size, p, c, t); };
 
-      // Title, then a black banner with the subtitle, like the game's screen headings.
-      ImGui::PushFont(nullptr, base * 2.4f);
-      ImGui::TextUnformatted("RECOMP MENU");
-      ImGui::PopFont();
+      // Title and subtitle banner.
       {
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        const float h = fs * 1.6f;
-        Brush(dl, p, ImVec2(p.x + fs * 24.0f, p.y + h), kInk);
-        dl->AddText(ImVec2(p.x + fs * 0.6f, p.y + (h - fs) * 0.5f), IM_COL32_WHITE, "SHAUN WHITE SNOWBOARDING  /  PC");
-        ImGui::Dummy(ImVec2(fs * 24.0f, h + fs * 0.4f));
+        const ImVec2 p = ImGui::GetCursorScreenPos(); const float ts = px * 3.0f;
+        dtext(dl, p, kInk, "RECOMP MENU", ts);
+        ImGui::Dummy(ImVec2(TextSize(disp, ts, "RECOMP MENU").x, ts * 1.05f));
+      }
+      {
+        const char* sub = "SHAUN WHITE SNOWBOARDING  /  PC";
+        const ImVec2 p = ImGui::GetCursorScreenPos(); const float h = dfs * 1.5f, w = TextSize(disp, dfs, sub).x + fs * 3.0f;
+        Brush(dl, p, ImVec2(p.x + w, p.y + h), kInk);
+        dtext(dl, ImVec2(p.x + fs * 0.6f, p.y + (h - dfs) * 0.5f), IM_COL32_WHITE, sub, dfs);
+        ImGui::Dummy(ImVec2(w, h + fs * 0.9f));
       }
 
-      for (int i = 0; i < n; ++i) {
-        const Item& it = items_[i];
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        if (!it.run) {   // section heading: a short black brush banner
-          ImGui::Dummy(ImVec2(row_w, fs * 0.35f));
-          const ImVec2 q = ImGui::GetCursorScreenPos();
-          const float h = fs * 1.35f, w = ImGui::CalcTextSize(it.label.c_str()).x + fs * 3.0f;
-          Brush(dl, q, ImVec2(q.x + w, q.y + h), kInk);
-          dl->AddText(ImVec2(q.x + fs * 0.5f, q.y + (h - fs) * 0.5f), IM_COL32_WHITE, it.label.c_str());
-          ImGui::Dummy(ImVec2(w, h));
-          continue;
+      // Tabs: LB [ CHEATS  VIDEO  AUDIO  CONTROLS  GAME ] RB
+      {
+        const ImVec2 p = ImGui::GetCursorScreenPos(); const float tfs = px * 1.4f, h = tfs * 1.5f;
+        float x = p.x;
+        auto pill = [&](const char* t) {
+          const ImVec2 ts = TextSize(disp, dfs, t);
+          dl->AddRectFilled(ImVec2(x, p.y + h * 0.15f), ImVec2(x + ts.x + fs * 0.9f, p.y + h * 0.85f), kSmoke, fs * 0.3f);
+          dtext(dl, ImVec2(x + fs * 0.45f, p.y + (h - dfs) * 0.5f), IM_COL32_WHITE, t, dfs);
+          x += ts.x + fs * 1.6f;
+        };
+        pill("LB");
+        for (int i = 0; i < ntabs; ++i) {
+          const char* t = tabs_[i].name; const float tw = TextSize(disp, tfs, t).x + fs * 2.6f;
+          if (i == tab_) { Brush(dl, ImVec2(x, p.y), ImVec2(x + tw, p.y + h), kInk); dtext(dl, ImVec2(x + fs * 0.7f, p.y + (h - tfs) * 0.5f), IM_COL32_WHITE, t, tfs); }
+          else dtext(dl, ImVec2(x + fs * 0.7f, p.y + (h - tfs) * 0.5f), kSmoke, t, tfs);
+          x += tw + fs * 0.4f;
         }
-        const float h = fs * 1.45f;
-        const std::string id = "##i" + std::to_string(i);
-        if (ImGui::InvisibleButton(id.c_str(), ImVec2(row_w, h))) { sel_ = i; run = i; }
-        const bool on = sel_ == i;
-        if (on) Brush(dl, ImVec2(p.x - fs * 0.3f, p.y), ImVec2(p.x + row_w, p.y + h), kInk);
-        else if (ImGui::IsItemHovered()) dl->AddRectFilled(p, ImVec2(p.x + row_w - fs, p.y + h), IM_COL32(0, 0, 0, 28));
-        const float ty = p.y + (h - fs) * 0.5f;
-        dl->AddText(ImVec2(p.x + fs * 0.8f, ty), on ? IM_COL32_WHITE : kInk, it.label.c_str());
+        pill("RB");
+        ImGui::Dummy(ImVec2(content_w, h + fs * 0.7f));
+      }
+
+      // Left: the options. Scrolls with the selection when the list is taller than the screen.
+      const float body_top = ImGui::GetCursorScreenPos().y, footer_h = fs * 2.8f;
+      const float body_h = std::max(fs * 4.0f, o.y + (H - H * 0.10f) - body_top - footer_h);
+      ImGui::BeginChild("##list", ImVec2(list_w, body_h), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground);
+      {
+        ImDrawList* ldl = ImGui::GetWindowDrawList();
+        for (int i = 0; i < n; ++i) {
+          const Item& it = items[i];
+          const ImVec2 p = ImGui::GetCursorScreenPos();
+          if (!it.run) {   // section heading: a short black brush banner
+            ImGui::Dummy(ImVec2(list_w, fs * 0.45f));
+            const ImVec2 q = ImGui::GetCursorScreenPos();
+            const float h = dfs * 1.45f, w = TextSize(disp, dfs, it.label.c_str()).x + fs * 2.8f;
+            Brush(ldl, q, ImVec2(q.x + w, q.y + h), kInk);
+            dtext(ldl, ImVec2(q.x + fs * 0.5f, q.y + (h - dfs) * 0.5f), IM_COL32_WHITE, it.label.c_str(), dfs);
+            ImGui::Dummy(ImVec2(w, h + fs * 0.15f));
+            continue;
+          }
+          const float h = fs * 1.6f;
+          const std::string id = "##i" + std::to_string(i);
+          if (ImGui::InvisibleButton(id.c_str(), ImVec2(list_w - fs, h))) { sel = i; run = i; }
+          const bool on = sel == i;
+          if (on) {
+            Brush(ldl, ImVec2(p.x, p.y), ImVec2(p.x + list_w - fs * 0.2f, p.y + h), kInk);
+            if (dy) ImGui::SetScrollHereY(0.4f);
+          } else if (ImGui::IsItemHovered()) ldl->AddRectFilled(p, ImVec2(p.x + list_w - fs * 2.0f, p.y + h), IM_COL32(0, 0, 0, 28));
+          const float ty = p.y + (h - fs) * 0.5f;
+          ldl->AddText(ImVec2(p.x + fs * 0.8f, ty), on ? IM_COL32_WHITE : kInk, it.label.c_str());
+          if (it.state) {   // short value on the row; the full text is in the panel
+            std::string v = it.state();
+            const size_t cut = v.find("   (");
+            if (cut != std::string::npos) v.resize(cut);
+            const float vw = ImGui::CalcTextSize(v.c_str()).x;
+            ldl->AddText(ImVec2(p.x + list_w - fs * 3.4f - vw, ty), on ? IM_COL32(215, 215, 215, 255) : kSmoke, v.c_str());
+          }
+        }
+      }
+      ImGui::EndChild();
+
+      // Right: what the selected option does.
+      ImGui::SameLine(0.0f, gap);
+      ImGui::BeginChild("##about", ImVec2(panel_w, body_h), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground);
+      if (selectable(sel)) {
+        const Item& it = items[sel];
+        ImDrawList* pdl = ImGui::GetWindowDrawList();
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        pdl->AddRectFilled(ImVec2(p.x - fs * 0.7f, p.y), ImVec2(p.x - fs * 0.55f, p.y + body_h), kInk);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + panel_w - fs);
+        ImGui::PushFont(disp, px * 1.7f);
+        ImGui::TextWrapped("%s", it.label.c_str());
+        ImGui::PopFont();
         if (it.state) {
-          const std::string st = it.state();
-          dl->AddText(ImVec2(p.x + state_x + fs * 8.0f, ty), on ? IM_COL32(200, 200, 200, 255) : kSmoke, st.c_str());
+          ImGui::Dummy(ImVec2(1.0f, fs * 0.3f));
+          ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kSmoke));
+          ImGui::TextWrapped("Now: %s", it.state().c_str());
+          ImGui::PopStyleColor();
         }
+        ImGui::Dummy(ImVec2(1.0f, fs * 0.7f));
+        ImGui::TextWrapped("%s", it.desc.c_str());
+        ImGui::PopTextWrapPos();
       }
+      ImGui::EndChild();
 
-      // Footer: pad prompts in the game's style.
-      ImGui::Dummy(ImVec2(row_w, fs * 0.6f));
+      // Footer: pad prompts.
       {
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        const float r = fs * 0.75f, cy = p.y + r;
+        const float r = fs * 0.8f, cy = p.y + fs * 1.3f;
         Badge(dl, ImVec2(p.x + r, cy), r, kPadA, "A");
-        dl->AddText(ImVec2(p.x + r * 2.4f, cy - fs * 0.5f), kInk, "SELECT");
-        Badge(dl, ImVec2(p.x + fs * 8.0f + r, cy), r, kPadB, "B");
-        dl->AddText(ImVec2(p.x + fs * 8.0f + r * 2.4f, cy - fs * 0.5f), kInk, "BACK");
-        dl->AddText(ImVec2(p.x + fs * 15.0f, cy - fs * 0.5f), kSmoke,
-                    "Open / close: START + BACK, both sticks, or F9.   Keys: arrows, Enter, Esc");
-        ImGui::Dummy(ImVec2(row_w, r * 2.0f + fs * 0.2f));
+        dtext(dl, ImVec2(p.x + r * 2.5f, cy - dfs * 0.5f), kInk, "SELECT", dfs);
+        const float bx = p.x + fs * 7.5f;
+        Badge(dl, ImVec2(bx + r, cy), r, kPadB, "B");
+        dtext(dl, ImVec2(bx + r * 2.5f, cy - dfs * 0.5f), kInk, "BACK", dfs);
+        dl->AddText(ImVec2(p.x + fs * 14.0f, cy - fs * 0.5f), kSmoke,
+                    "LB / RB: tabs     START + BACK, both sticks or F9: close     Keys: arrows, Enter, Q / E, Esc");
+        ImGui::Dummy(ImVec2(content_w, footer_h));
       }
+      ImGui::PopFont();
     }
     ImGui::End();
     ImGui::PopStyleVar(4);
-    ImGui::PopStyleColor(3);
-    if (run >= 0 && selectable(run)) { items_[run].run(); SettingsSave(); }
+    ImGui::PopStyleColor(2);
+    if (run >= 0 && selectable(run)) { items[run].run(); SettingsSave(); }
   }
 
   // Bottom-left banner while the GPU builds shaders/pipelines (new effects compile in the background, and the cache keeps
@@ -1089,19 +1293,21 @@ class Menu final : public rex::ui::ImGuiDialog {
       if (w * 9.0f > h * 16.0f) { const float pw = h * 16.0f / 9.0f; x0 += (w - pw) * 0.5f; w = pw; }
       else { const float ph = w * 9.0f / 16.0f; y0 += (h - ph) * 0.5f; h = ph; }
     }
-    const float fs = ImGui::GetFontSize(), m = fs * 1.5f;
+    const float fs = std::clamp(vp->WorkSize.y * 0.022f, 13.0f, 48.0f), m = fs * 1.5f;
     ImGui::SetNextWindowPos(ImVec2(x0 + m, y0 + h - m), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
     ImGui::SetNextWindowBgAlpha(0.0f);
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove |
                                    ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground;
     if (ImGui::Begin("##swsshaders", nullptr, flags)) {
+      ImGui::PushFont(TextFont(), fs);
       ImDrawList* dl = ImGui::GetWindowDrawList();
       const ImVec2 p = ImGui::GetCursorScreenPos();
       const float tw = ImGui::CalcTextSize(text).x, bh = fs * 1.6f, bw = tw + fs * 3.2f;
       Brush(dl, p, ImVec2(p.x + bw, p.y + bh), recent ? kInk : IM_COL32(16, 16, 16, 170));
       dl->AddText(ImVec2(p.x + fs * 0.7f, p.y + (bh - fs) * 0.5f), IM_COL32_WHITE, text);
       ImGui::Dummy(ImVec2(bw, bh));
+      ImGui::PopFont();
     }
     ImGui::End();
   }
@@ -1151,8 +1357,10 @@ class Menu final : public rex::ui::ImGuiDialog {
   }
 
  private:
-  std::vector<Item> items_;
-  int sel_ = 0;
+  struct Tab { const char* name; std::vector<Item> items; };
+  std::vector<Tab> tabs_;
+  std::vector<int> sel_;
+  int tab_ = 0;
   WORD prev_ = 0;
   bool kdown_[256] = {};
   bool close_on_b_ = false;
@@ -1318,9 +1526,31 @@ extern "C" REX_FUNC(sub_828DC848) {
 }
 
 bool SwsMenuOpen() { return g_open.load(); }
+// The SDK's OnConfigureFonts hook (sws_app.h): Windows' Impact and Segoe UI Semibold for the menu, baked large.
+void SwsConfigureFonts(ImFontAtlas* atlas) {
+  char win[MAX_PATH] = {};
+  if (!GetWindowsDirectoryA(win, MAX_PATH)) return;
+  const std::string dir = std::string(win) + "\\Fonts\\";
+  static const ImWchar ranges[] = {0x0020, 0x00FF, 0};
+  auto load = [&](std::initializer_list<const char*> names, float size) -> ImFont* {
+    for (const char* name : names) {
+      const std::string path = dir + name;
+      if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+      ImFontConfig cfg;
+      cfg.OversampleH = 2; cfg.OversampleV = 1;
+      if (ImFont* f = atlas->AddFontFromFileTTF(path.c_str(), size, &cfg, ranges)) return f;
+    }
+    return nullptr;
+  };
+  g_font_text = load({"seguisb.ttf", "segoeui.ttf", "arial.ttf"}, 48.0f);
+  g_font_display = load({"impact.ttf", "arialbd.ttf"}, 64.0f);
+  REXLOG_INFO("sws: menu fonts {} / {}", g_font_text ? "Segoe UI" : "built-in", g_font_display ? "Impact" : "built-in");
+}
+
 void SwsCreateMenu(rex::ui::ImGuiDrawer* drawer) {
   g_drawer = drawer;
   SettingsLoad();
+  ApplyLive();
   AutoParse();
   new Menu(drawer);   // registers itself with the drawer, lives for the session
   REXLOG_INFO("sws: cheat menu ready - F9 or L3+R3");

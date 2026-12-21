@@ -59,6 +59,7 @@ class SetupForm : Form
     readonly CheckBox shortcutCheck = new CheckBox();
     readonly CheckBox mnkCheck = new CheckBox();
     readonly CheckBox unlockCheck = new CheckBox();
+    string aaSetting = "fxaa";   // edge smoothing; set from the in-game recomp menu (VIDEO tab), kept here
     readonly Label toolsState = new Label();
     LinkLabel licLink;
     // null until the check has run; then empty when Visual Studio Build Tools and clang 20+ are both found.
@@ -178,6 +179,9 @@ class SetupForm : Form
         footer.Controls.Add(left); footer.Controls.Add(right);
 
         LoadSettings();
+        // The in-game recomp menu writes picture, edge smoothing, keyboard and Base game + to the same file: pick its
+        // changes up when this window comes back, so closing it doesn't write old values over them.
+        Activated += (s, e) => { if (proc == null) ReloadPlaySettings(); };
         Shown += (s, e) => new Thread(() => { var m = DetectMissingTools(); BeginInvoke((Action)(() => ShowTools(m))); }) { IsBackground = true }.Start();
         Shown += (s, e) => { isoBox.SelectionStart = isoBox.TextLength; isoBox.SelectionLength = 0; (IsBuilt(InstallDir) ? playBtn : installBtn).Focus(); };
         dirBox.TextChanged += (s, e) => RefreshState();
@@ -233,6 +237,18 @@ class SetupForm : Form
         if (kv.TryGetValue("tools", out v) && v == "1") toolsCheck.Checked = true;
         if (kv.TryGetValue("mnk", out v) && v == "1") mnkCheck.Checked = true;
         if (kv.TryGetValue("unlock", out v) && v == "1") unlockCheck.Checked = true;
+        if (kv.TryGetValue("aa", out v) && (v == "fxaa" || v == "fxaa_extreme" || v == "none")) aaSetting = v;
+    }
+
+    void ReloadPlaySettings()
+    {
+        var kv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try { foreach (var l in File.ReadAllLines(settingsFile)) { int i = l.IndexOf('='); if (i > 0) kv[l.Substring(0, i)] = l.Substring(i + 1); } } catch { return; }
+        string v;
+        if (kv.TryGetValue("picture", out v)) pictureBox.SelectedIndex = v == "fast" ? 1 : v == "ultra" ? 2 : 0;
+        if (kv.TryGetValue("mnk", out v)) mnkCheck.Checked = v == "1";
+        if (kv.TryGetValue("unlock", out v)) unlockCheck.Checked = v == "1";
+        if (kv.TryGetValue("aa", out v) && (v == "fxaa" || v == "fxaa_extreme" || v == "none")) aaSetting = v;
     }
 
     void SaveSettings()
@@ -240,7 +256,7 @@ class SetupForm : Form
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(settingsFile));
             File.WriteAllLines(settingsFile, new[] { "dir=" + dirBox.Text.Trim(), "iso=" + isoBox.Text.Trim(),
-                "picture=" + Preset, "tools=" + (toolsCheck.Checked ? "1" : "0"), "mnk=" + (mnkCheck.Checked ? "1" : "0"), "unlock=" + (unlockCheck.Checked ? "1" : "0") });
+                "picture=" + Preset, "tools=" + (toolsCheck.Checked ? "1" : "0"), "mnk=" + (mnkCheck.Checked ? "1" : "0"), "unlock=" + (unlockCheck.Checked ? "1" : "0"), "aa=" + aaSetting });
         } catch { }
     }
 
@@ -519,6 +535,7 @@ class SetupForm : Form
         args.Append(" -Scale ").Append(Preset == "fast" ? "1" : Preset == "ultra" ? "3" : "2").Append(" -NoXmaDiag");
         args.Append(" -UserData ").Append(Quote(Path.Combine(dir, "userdata")));
         if (mnkCheck.Checked) args.Append(" -Mnk");
+        args.Append(" -Aa ").Append(aaSetting);
         if (unlockCheck.Checked) args.Append(" -Cheat money,unlock,powers,items,mtn,req");   // the cheat menu's 'unlock everything', on every start
         try {
             Process.Start(new ProcessStartInfo("powershell.exe", args.ToString()) {

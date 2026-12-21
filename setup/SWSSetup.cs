@@ -11,6 +11,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -57,16 +58,16 @@ class SetupForm : Form
     readonly CheckBox toolsCheck = new CheckBox();
     readonly CheckBox shortcutCheck = new CheckBox();
     readonly CheckBox mnkCheck = new CheckBox();
-    readonly Button savesBtn = new Button();
-    readonly Button logsBtn = new Button();
+    readonly FlatButton savesBtn = new FlatButton();
+    readonly FlatButton logsBtn = new FlatButton();
     readonly ComboBox pictureBox = new ComboBox();
-    readonly ProgressBar bar = new ProgressBar();
+    readonly SnowProgress bar = new SnowProgress();
     readonly Label status = new Label();
     readonly CheckBox detailsCheck = new CheckBox();
     readonly TextBox log = new TextBox();
-    readonly Button installBtn = new Button();
-    readonly Button playBtn = new Button();
-    readonly Button folderBtn = new Button();
+    readonly FlatButton installBtn = new FlatButton();
+    readonly FlatButton playBtn = new FlatButton();
+    readonly FlatButton folderBtn = new FlatButton();
 
     Process proc;
     bool cancelled;
@@ -74,99 +75,135 @@ class SetupForm : Form
     readonly string settingsFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SWSBR", "setup.ini");
 
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
     public SetupForm()
     {
         Text = AppTitle;
-        Font = new Font("Segoe UI", 9f);
+        Font = new Font("Segoe UI", 9.5f);
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(620, 420);
-        Size = new Size(680, 470);
+        BackColor = Theme.Night;
+        ForeColor = Theme.Snow;
+        MinimumSize = new Size(720, 600);
+        Size = new Size(760, 640);
+        DoubleBuffered = true;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 3 };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        Controls.Add(root);
+        // Dock order: the last control added docks first, so the body (Fill) goes in first.
+        var body = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(28, 18, 28, 8), ColumnCount = 3, BackColor = Theme.Night };
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        Controls.Add(body);
+        var footer = new Panel { Dock = DockStyle.Bottom, Height = 76, BackColor = Theme.Deep, Padding = new Padding(28, 16, 28, 16) };
+        Controls.Add(footer);
+        var header = new HeaderBanner { Dock = DockStyle.Top, Height = 180 };
+        Controls.Add(header);
 
-        var title = new Label { Text = "Shaun White Snowboarding", AutoSize = true, Font = new Font("Segoe UI", 15f, FontStyle.Bold), Margin = new Padding(0, 0, 0, 2) };
-        var sub = new Label {
-            Text = "Builds the game on this PC from your own Xbox 360 disc image (retail or Target Limited Edition, no title update). " +
-                   "The first build takes 10-40 minutes and needs an internet connection and about 15 GB free (25 GB if the build tools are new).",
-            AutoSize = true, MaximumSize = new Size(620, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(0, 0, 0, 12) };
-        root.Controls.Add(title, 0, 0); root.SetColumnSpan(title, 3);
-        root.Controls.Add(sub, 0, 1); root.SetColumnSpan(sub, 3);
+        int row = 0;
+        Caption(body, row++, "DISC IMAGE");
+        PathRow(body, row++, isoBox, BrowseIso);
+        Caption(body, row++, "INSTALL FOLDER");
+        PathRow(body, row++, dirBox, BrowseDir);
 
-        AddRow(root, 2, "Disc image (.iso):", isoBox, "Browse...", BrowseIso);
-        AddRow(root, 3, "Install folder:", dirBox, "Browse...", BrowseDir);
-
-        root.Controls.Add(new Label { Text = "Picture:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 8, 6) }, 0, 4);
+        Caption(body, row++, "PICTURE");
         pictureBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        pictureBox.Items.AddRange(new object[] { "Sharp - 1440p + FXAA (recommended)", "Fast - 720p, for slower graphics cards" });
+        pictureBox.FlatStyle = FlatStyle.Flat;
+        pictureBox.BackColor = Theme.Field; pictureBox.ForeColor = Theme.Snow;
+        pictureBox.Items.AddRange(new object[] { "Sharp  -  1440p + FXAA", "Fast  -  720p, for slower graphics cards" });
         pictureBox.SelectedIndex = 0;
-        pictureBox.Width = 300;
-        pictureBox.Anchor = AnchorStyles.Left;
-        root.Controls.Add(pictureBox, 1, 4);
-        mnkCheck.Text = "Keyboard and mouse as the controller";
-        mnkCheck.AutoSize = true; mnkCheck.Anchor = AnchorStyles.Left;
-        root.Controls.Add(mnkCheck, 2, 4);
+        pictureBox.Width = 300; pictureBox.Margin = new Padding(0, 2, 20, 2);
+        Style(mnkCheck, "Keyboard + mouse as the controller");
+        mnkCheck.Margin = new Padding(0, 4, 0, 0);
+        var pictureRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Dock = DockStyle.Fill, Margin = new Padding(0), BackColor = Theme.Night };
+        pictureRow.Controls.Add(pictureBox); pictureRow.Controls.Add(mnkCheck);
+        body.Controls.Add(pictureRow, 0, row); body.SetColumnSpan(pictureRow, 3);
+        row++;
 
-        toolsCheck.Text = "Install Microsoft's C++ build tools and LLVM if they are missing (one administrator prompt)";
-        toolsCheck.AutoSize = true; toolsCheck.Margin = new Padding(0, 10, 0, 0);
-        root.Controls.Add(toolsCheck, 0, 5); root.SetColumnSpan(toolsCheck, 3);
-        var lic = new LinkLabel { Text = "Ticking this accepts the Visual Studio licence terms.", AutoSize = true, Margin = new Padding(18, 0, 0, 4) };
+        Style(toolsCheck, "Install Microsoft's C++ build tools and LLVM if missing (one admin prompt)");
+        toolsCheck.Margin = new Padding(0, 16, 0, 0);
+        body.Controls.Add(toolsCheck, 0, row); body.SetColumnSpan(toolsCheck, 3); row++;
+        var lic = new LinkLabel { Text = "Ticking this accepts the Visual Studio licence terms.", AutoSize = true, Margin = new Padding(20, 0, 0, 2),
+            ForeColor = Theme.Mist, LinkColor = Theme.Ice, ActiveLinkColor = Theme.Snow, VisitedLinkColor = Theme.Ice, BackColor = Theme.Night };
         lic.LinkArea = new LinkArea(lic.Text.IndexOf("Visual"), "Visual Studio licence terms".Length);
         lic.LinkClicked += (s, e) => OpenUrl(VsLicenseUrl);
-        root.Controls.Add(lic, 0, 6); root.SetColumnSpan(lic, 3);
-        shortcutCheck.Text = "Create a desktop shortcut to play";
-        shortcutCheck.Checked = true; shortcutCheck.AutoSize = true;
-        root.Controls.Add(shortcutCheck, 0, 7); root.SetColumnSpan(shortcutCheck, 3);
+        body.Controls.Add(lic, 0, row); body.SetColumnSpan(lic, 3); row++;
+        Style(shortcutCheck, "Create a desktop shortcut");
+        shortcutCheck.Checked = true;
+        body.Controls.Add(shortcutCheck, 0, row); body.SetColumnSpan(shortcutCheck, 3); row++;
 
-        bar.Dock = DockStyle.Fill; bar.Maximum = 1000; bar.Margin = new Padding(0, 14, 0, 4); bar.Height = 22;
-        root.Controls.Add(bar, 0, 8); root.SetColumnSpan(bar, 3);
-        status.AutoSize = true; status.Text = "Pick your disc image, then press Install.";
-        status.MaximumSize = new Size(620, 0);
-        root.Controls.Add(status, 0, 9); root.SetColumnSpan(status, 3);
+        bar.Dock = DockStyle.Fill; bar.Height = 14; bar.Margin = new Padding(0, 18, 0, 6);
+        body.Controls.Add(bar, 0, row); body.SetColumnSpan(bar, 3); row++;
+        status.AutoSize = true; status.ForeColor = Theme.Snow; status.Font = new Font("Segoe UI Semibold", 10f);
+        status.Text = "Pick your disc image, then press Install.";
+        status.MaximumSize = new Size(680, 0);
+        body.Controls.Add(status, 0, row); body.SetColumnSpan(status, 3); row++;
 
-        detailsCheck.Text = "Show details"; detailsCheck.AutoSize = true; detailsCheck.Margin = new Padding(0, 6, 0, 0);
-        detailsCheck.CheckedChanged += (s, e) => { log.Visible = detailsCheck.Checked; if (log.Visible && Height < 640) Height = 640; };
-        root.Controls.Add(detailsCheck, 0, 10); root.SetColumnSpan(detailsCheck, 3);
+        Style(detailsCheck, "Show details");
+        detailsCheck.ForeColor = Theme.Mist;
+        detailsCheck.CheckedChanged += (s, e) => { log.Visible = detailsCheck.Checked; if (log.Visible && Height < 820) Height = 820; };
+        body.Controls.Add(detailsCheck, 0, row); body.SetColumnSpan(detailsCheck, 3); row++;
 
         log.Multiline = true; log.ReadOnly = true; log.ScrollBars = ScrollBars.Both; log.WordWrap = false;
         log.Font = new Font("Consolas", 8.5f); log.Dock = DockStyle.Fill; log.Visible = false; log.MinimumSize = new Size(0, 120);
-        root.RowStyles.Clear();
-        for (int i = 0; i < 11; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        root.Controls.Add(log, 0, 11); root.SetColumnSpan(log, 3);
+        log.BackColor = Theme.Deep; log.ForeColor = Theme.Mist; log.BorderStyle = BorderStyle.None;
+        body.RowStyles.Clear();
+        for (int i = 0; i < row; i++) body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        body.Controls.Add(log, 0, row); body.SetColumnSpan(log, 3);
 
-        var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 10, 0, 0) };
-        foreach (var b in new[] { playBtn, installBtn, folderBtn, savesBtn, logsBtn }) { b.AutoSize = true; b.MinimumSize = new Size(110, 32); b.Padding = new Padding(8, 0, 8, 0); }
-        playBtn.Text = "Play"; playBtn.Click += (s, e) => Play();
-        installBtn.Text = "Install"; installBtn.Click += (s, e) => { if (proc != null) Cancel(); else Install(); };
-        folderBtn.Text = "Open folder"; folderBtn.Click += (s, e) => { if (Directory.Exists(dirBox.Text)) Process.Start("explorer.exe", Quote(dirBox.Text)); };
+        // Footer: small ghost buttons on the left, the main actions on the right.
+        var left = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, BackColor = Theme.Deep };
+        var right = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Deep };
+        foreach (var b in new[] { savesBtn, logsBtn, folderBtn }) { b.Kind = FlatButton.Style.Ghost; b.Size = new Size(84, 40); b.Margin = new Padding(0, 2, 8, 0); left.Controls.Add(b); }
         savesBtn.Text = "Saves"; savesBtn.Click += (s, e) => OpenSub("userdata");
         logsBtn.Text = "Logs"; logsBtn.Click += (s, e) => OpenSub(Path.Combine("src", "logs"));
-        buttons.Controls.Add(playBtn); buttons.Controls.Add(installBtn); buttons.Controls.Add(folderBtn);
-        buttons.Controls.Add(logsBtn); buttons.Controls.Add(savesBtn);
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.Controls.Add(buttons, 0, 12); root.SetColumnSpan(buttons, 3);
-        AcceptButton = installBtn;
+        folderBtn.Text = "Folder"; folderBtn.Click += (s, e) => { if (Directory.Exists(dirBox.Text)) Process.Start("explorer.exe", Quote(dirBox.Text)); };
+        playBtn.Kind = FlatButton.Style.Accent; playBtn.Size = new Size(170, 44); playBtn.Margin = new Padding(12, 0, 0, 0);
+        playBtn.Text = "PLAY"; playBtn.Click += (s, e) => Play();
+        installBtn.Kind = FlatButton.Style.Primary; installBtn.Size = new Size(170, 44);
+        installBtn.Text = "INSTALL"; installBtn.Click += (s, e) => { if (proc != null) Cancel(); else Install(); };
+        right.Controls.Add(playBtn); right.Controls.Add(installBtn);
+        footer.Controls.Add(left); footer.Controls.Add(right);
 
         LoadSettings();
+        Shown += (s, e) => { isoBox.SelectionStart = isoBox.TextLength; isoBox.SelectionLength = 0; (IsBuilt(InstallDir) ? playBtn : installBtn).Focus(); };
         dirBox.TextChanged += (s, e) => RefreshState();
         RefreshState();
         FormClosing += OnClosing;
     }
 
-    static void AddRow(TableLayoutPanel t, int row, string label, TextBox box, string btnText, Action onClick)
+    protected override void OnHandleCreated(EventArgs e)
     {
-        t.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 8, 6) }, 0, row);
-        box.Dock = DockStyle.Fill; box.Margin = new Padding(0, 3, 6, 3);
-        t.Controls.Add(box, 1, row);
-        var b = new Button { Text = btnText, AutoSize = true };
-        b.Click += (s, e) => onClick();
+        base.OnHandleCreated(e);
+        // Dark title bar on Windows 10 20H1+ and 11 (attribute 20; 19 on older 10 builds). Harmless where unsupported.
+        int on = 1;
+        try { if (DwmSetWindowAttribute(Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(Handle, 19, ref on, 4); } catch { }
+    }
+
+    static void Caption(TableLayoutPanel t, int row, string text)
+    {
+        var l = new Label { Text = text, AutoSize = true, ForeColor = Theme.Ice, Font = new Font("Segoe UI Semibold", 8.5f), Margin = new Padding(0, 10, 0, 3) };
+        t.Controls.Add(l, 0, row); t.SetColumnSpan(l, 3);
+    }
+
+    static void PathRow(TableLayoutPanel t, int row, TextBox box, Action onBrowse)
+    {
+        box.Dock = DockStyle.Fill; box.Margin = new Padding(0, 0, 8, 0);
+        box.BackColor = Theme.Field; box.ForeColor = Theme.Snow; box.BorderStyle = BorderStyle.FixedSingle;
+        box.Font = new Font("Segoe UI", 10.5f);
+        t.Controls.Add(box, 0, row); t.SetColumnSpan(box, 2);
+        var b = new FlatButton { Text = "Browse", Kind = FlatButton.Style.Ghost, Size = new Size(96, 30), Margin = new Padding(0) };
+        b.Click += (s, e) => onBrowse();
         t.Controls.Add(b, 2, row);
+    }
+
+    static void Style(CheckBox c, string text)
+    {
+        c.Text = text; c.AutoSize = true; c.ForeColor = Theme.Snow; c.FlatStyle = FlatStyle.Flat;
+        c.FlatAppearance.BorderColor = Theme.Ice; c.FlatAppearance.CheckedBackColor = Theme.Field;
+        c.BackColor = Theme.Night;
     }
 
     // ---------- settings and defaults ----------
@@ -222,7 +259,7 @@ class SetupForm : Form
         playBtn.Enabled = built && proc == null;
         savesBtn.Enabled = InstallDir.Length > 0 && Directory.Exists(Path.Combine(InstallDir, "userdata"));
         logsBtn.Enabled = InstallDir.Length > 0 && Directory.Exists(Path.Combine(InstallDir, "src", "logs"));
-        if (proc == null) installBtn.Text = built ? "Rebuild / update" : "Install";
+        if (proc == null) installBtn.Text = built ? "REBUILD" : "INSTALL";
         if (built && proc == null && bar.Value == 0) { status.Text = "Installed. Press Play."; AcceptButton = playBtn; }
     }
 
@@ -426,7 +463,7 @@ class SetupForm : Form
         string dir = InstallDir;
         if (!IsBuilt(dir)) return "The game is not installed yet. Press Install first.";
         string run = Path.Combine(dir, "src", "tools", "run.ps1");
-        if (!File.Exists(run)) return "The game's files are incomplete (src\\tools\\run.ps1 is missing). Press Rebuild / update.";
+        if (!File.Exists(run)) return "The game's files are incomplete (src\\tools\\run.ps1 is missing). Press Rebuild.";
         // The same switches Play.cmd passes (picture scale, music diagnostics off, saves beside the install), plus the
         // keyboard option, which Play.cmd has no argument for.
         var args = new StringBuilder("-NoProfile -ExecutionPolicy Bypass -File ").Append(Quote(run));
@@ -492,7 +529,7 @@ class SetupForm : Form
     // ---------- helpers ----------
     void SetBusy(bool busy)
     {
-        installBtn.Text = busy ? "Cancel" : (IsBuilt(InstallDir) ? "Rebuild / update" : "Install");
+        installBtn.Text = busy ? "CANCEL" : (IsBuilt(InstallDir) ? "REBUILD" : "INSTALL");
         playBtn.Enabled = !busy && IsBuilt(InstallDir);
         foreach (Control c in new Control[] { isoBox, dirBox, toolsCheck, pictureBox, mnkCheck }) c.Enabled = !busy;
         UseWaitCursor = false;
@@ -515,4 +552,187 @@ class SetupForm : Form
     void Warn(string m) { MessageBox.Show(this, m, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
     static string Quote(string s) { return "\"" + s + "\""; }
     static void OpenUrl(string u) { try { Process.Start(u); } catch { } }
+}
+
+
+// ---------- look ----------
+static class Theme
+{
+    public static readonly Color Night = Color.FromArgb(12, 22, 38);     // window
+    public static readonly Color Deep  = Color.FromArgb(7, 14, 26);      // footer, log
+    public static readonly Color Field = Color.FromArgb(22, 38, 62);     // text boxes
+    public static readonly Color Snow  = Color.FromArgb(240, 246, 255);
+    public static readonly Color Mist  = Color.FromArgb(150, 172, 200);
+    public static readonly Color Ice   = Color.FromArgb(96, 196, 255);
+    public static readonly Color Glacier = Color.FromArgb(38, 120, 220);
+    public static readonly Color Flame = Color.FromArgb(255, 112, 32);   // Play
+    public static readonly Color Ember = Color.FromArgb(232, 72, 24);
+
+    public static GraphicsPath Round(RectangleF r, float rad)
+    {
+        var p = new GraphicsPath();
+        float d = rad * 2;
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+}
+
+// Flat rounded button: Accent (orange, Play), Primary (ice blue), Ghost (outline). Dims when disabled.
+class FlatButton : Button
+{
+    public enum Style { Primary, Accent, Ghost }
+    public Style Kind = Style.Primary;
+    bool hover, down;
+
+    public FlatButton()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        FlatStyle = FlatStyle.Flat; FlatAppearance.BorderSize = 0;
+        Cursor = Cursors.Hand;
+        Font = new Font("Segoe UI Semibold", 10f);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Parent != null ? Parent.BackColor : Theme.Night);
+        var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using (var path = Theme.Round(r, Math.Min(10f, Height / 2f - 1)))
+        {
+            Color a, b, text;
+            if (Kind == Style.Accent) { a = Theme.Flame; b = Theme.Ember; text = Color.White; }
+            else if (Kind == Style.Primary) { a = Theme.Ice; b = Theme.Glacier; text = Color.White; }
+            else { a = b = Color.FromArgb(hover ? 40 : 0, Theme.Ice); text = Theme.Snow; }
+            if (!Enabled) { a = Blend(a, Theme.Night, 0.7f); b = Blend(b, Theme.Night, 0.7f); text = Blend(text, Theme.Night, 0.55f); }
+            else if (down) { a = Blend(a, Color.Black, 0.15f); b = Blend(b, Color.Black, 0.15f); }
+            else if (hover && Kind != Style.Ghost) { a = Blend(a, Color.White, 0.15f); b = Blend(b, Color.White, 0.1f); }
+            using (var br = new LinearGradientBrush(new RectangleF(0, 0, Width, Height + 1), a, b, LinearGradientMode.Vertical)) g.FillPath(br, path);
+            if (Kind == Style.Ghost)
+                using (var pen = new Pen(Enabled ? Color.FromArgb(hover ? 220 : 120, Theme.Ice) : Color.FromArgb(50, Theme.Ice), 1.2f)) g.DrawPath(pen, path);
+            else if (Enabled && Kind == Style.Accent)
+                using (var glow = new Pen(Color.FromArgb(90, 255, 200, 150), 1f)) g.DrawPath(glow, path);
+            TextRenderer.DrawText(g, Text, Font, Rectangle.Round(r), text,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+        if (Focused && ShowFocusCues)
+            using (var pen = new Pen(Color.FromArgb(160, Theme.Snow)) { DashStyle = DashStyle.Dot })
+                g.DrawRectangle(pen, 3, 3, Width - 7, Height - 7);
+    }
+
+    static Color Blend(Color c, Color to, float t)
+    {
+        return Color.FromArgb(c.A, (int)(c.R + (to.R - c.R) * t), (int)(c.G + (to.G - c.G) * t), (int)(c.B + (to.B - c.B) * t));
+    }
+}
+
+// Rounded progress track with an ice-to-orange fill (0..1000).
+class SnowProgress : Control
+{
+    int value;
+    public int Maximum = 1000;
+    public int Value { get { return value; } set { this.value = Math.Max(0, Math.Min(Maximum, value)); Invalidate(); } }
+
+    public SnowProgress()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Parent != null ? Parent.BackColor : Theme.Night);
+        var track = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        float rad = track.Height / 2f;
+        using (var p = Theme.Round(track, rad)) using (var b = new SolidBrush(Theme.Field)) g.FillPath(b, p);
+        float w = track.Width * value / Maximum;
+        if (w < 1) return;
+        var fill = new RectangleF(track.X, track.Y, Math.Max(w, track.Height), track.Height);
+        using (var p = Theme.Round(fill, rad))
+        using (var b = new LinearGradientBrush(new RectangleF(0, 0, Width, Height), Theme.Ice, Theme.Flame, LinearGradientMode.Horizontal))
+        {
+            g.FillPath(b, p);
+            using (var shine = new SolidBrush(Color.FromArgb(60, Color.White)))
+                g.FillRectangle(shine, fill.X + rad, fill.Y + 2, Math.Max(0, fill.Width - 2 * rad), fill.Height / 3f);
+        }
+    }
+}
+
+// The banner: night sky, two ridges of snowy peaks, falling snow and the title. Drawn in code (no game artwork).
+class HeaderBanner : Control
+{
+    readonly PointF[] flakes;
+
+    public HeaderBanner()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        var rnd = new Random(7);
+        flakes = new PointF[90];
+        for (int i = 0; i < flakes.Length; i++) flakes[i] = new PointF((float)rnd.NextDouble(), (float)rnd.NextDouble());
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float W = Width, H = Height;
+        using (var sky = new LinearGradientBrush(new RectangleF(0, 0, W, H + 1), Color.FromArgb(10, 30, 70), Color.FromArgb(40, 110, 190), LinearGradientMode.Vertical))
+            g.FillRectangle(sky, 0, 0, W, H);
+        // Back ridge
+        Ridge(g, W, H, new[] { 0f, .62f, .10f, .40f, .22f, .55f, .36f, .28f, .50f, .48f, .63f, .22f, .78f, .46f, .90f, .34f, 1f, .52f },
+              Color.FromArgb(70, 120, 180), Color.FromArgb(40, 80, 140), 0.0f);
+        // Front ridge, with snow caps
+        var front = new[] { 0f, .86f, .14f, .60f, .27f, .80f, .44f, .38f, .58f, .72f, .72f, .50f, .86f, .78f, 1f, .64f };
+        Ridge(g, W, H, front, Color.FromArgb(225, 236, 250), Color.FromArgb(150, 180, 215), 0.0f);
+        // Snow
+        using (var b = new SolidBrush(Color.FromArgb(200, 255, 255, 255)))
+            for (int i = 0; i < flakes.Length; i++)
+            {
+                float s = 1.2f + (i % 3);
+                g.FillEllipse(b, flakes[i].X * W, flakes[i].Y * H * 0.75f, s, s);
+            }
+        // A board's carve line across the slope
+        using (var pen = new Pen(Color.FromArgb(150, 255, 140, 60), 3f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            g.DrawBezier(pen, W * .50f, H * .98f, W * .58f, H * .80f, W * .66f, H * .92f, W * .74f, H * .70f);
+        // Title
+        using (var shadow = new SolidBrush(Color.FromArgb(120, 0, 10, 30)))
+        using (var white = new SolidBrush(Color.White))
+        using (var f1 = new Font("Segoe UI Black", 24f, FontStyle.Italic))
+        using (var f2 = new Font("Segoe UI Semibold", 9.5f))
+        {
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            g.DrawString("SHAUN WHITE", f1, shadow, 30, 20);
+            g.DrawString("SHAUN WHITE", f1, white, 28, 18);
+            float y2 = 18 + f1.GetHeight(g) * 0.92f, y3 = y2 + f1.GetHeight(g) + 4;
+            g.DrawString("SNOWBOARDING", f1, shadow, 30, y2 + 2);
+            g.DrawString("SNOWBOARDING", f1, white, 28, y2);
+            using (var tag = new SolidBrush(Color.FromArgb(255, 120, 40)))
+                g.FillRectangle(tag, 32, y3, 4, f2.GetHeight(g));
+            using (var sub = new SolidBrush(Color.FromArgb(225, 240, 250)))
+                g.DrawString("PC RECOMP   |   RETAIL + TARGET LIMITED EDITION", f2, sub, 42, y3);
+        }
+    }
+
+    static void Ridge(Graphics g, float W, float H, float[] xy, Color top, Color bottom, float lift)
+    {
+        var pts = new List<PointF> { new PointF(0, H) };
+        for (int i = 0; i < xy.Length; i += 2) pts.Add(new PointF(xy[i] * W, (xy[i + 1] - lift) * H));
+        pts.Add(new PointF(W, H));
+        using (var path = new GraphicsPath())
+        {
+            path.AddPolygon(pts.ToArray());
+            using (var b = new LinearGradientBrush(new RectangleF(0, H * 0.2f, W, H * 0.8f + 1), top, bottom, LinearGradientMode.Vertical)) g.FillPath(b, path);
+        }
+    }
 }

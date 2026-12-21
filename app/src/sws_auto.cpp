@@ -87,6 +87,11 @@ void ParsePad(const char* s) {
 }
 // OR the script into the XINPUT_STATE the game just read (guest layout: +0 packet u32, +4 buttons u16, +6 LT, +7 RT, +8 LX LY RX RY s16).
 void ApplyPad(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state) {
+  if (ctx.r3.u32 == 0 && Readable(base, state, 16)) {   // button remapping (CONTROLS tab), every pad
+    uint16_t b = Rd16(base, state + 4); uint8_t lt = base[state + 6], rt = base[state + 7];
+    SwsRemapPad(b, lt, rt);
+    Wr16(base, state + 4, b); base[state + 6] = lt; base[state + 7] = rt;
+  }
   if (!g_pad_on || user != 0 || !Readable(base, state, 16)) return;
   if (ctx.r3.u32 != 0) { std::memset(base + state, 0, 16); ctx.r3.u64 = 0; }   // no real pad: report a connected, idle one
   const double t = SwsNow();

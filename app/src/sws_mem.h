@@ -31,3 +31,5 @@ inline bool Readable(uint8_t* base, uint32_t a, uint32_t n) {
 }
 // Seconds since the process started (same clock for the pad script, the XMA sampler and the status lines).
 double SwsNow();
+// Button remapping (sws_cheats.cpp, CONTROLS tab): rewrites what the game reads from the pad.
+void SwsRemapPad(uint16_t& buttons, uint8_t& lt, uint8_t& rt);

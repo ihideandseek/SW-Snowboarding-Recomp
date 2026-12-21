@@ -136,6 +136,16 @@ std::atomic<uint32_t> g_focus_syncs{0};
 std::atomic<bool> g_no_oob{false}, g_no_death{false};
 std::atomic<bool> g_vsync{true}, g_mute{false}, g_mute_bg{false}, g_letterbox{true}, g_mnk_mouse{false};   // live SDK settings
 std::atomic<int> g_mnk_sens{2};                   // index into kMouseSens
+
+// ---- button remapping (CONTROLS tab) ----
+// Physical button p reaches the game as button g_pmap[p]. Start and the d-pad are never remapped, so Start + Back
+// always opens this menu, and the menu itself always reads the physical buttons. Applied in sws_auto.cpp's pad hook.
+enum PadIn { kInA, kInB, kInX, kInY, kInLB, kInRB, kInLT, kInRT, kInL3, kInR3, kInBack, kPadIns };
+constexpr uint16_t kInBit[kPadIns] = {0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200, 0, 0, 0x0040, 0x0080, 0x0020};
+std::atomic<uint8_t> g_pmap[kPadIns] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+std::atomic<bool> g_remap_on{false};               // anything not standard
+std::atomic<int> g_labels{0};                      // button names: 0 Xbox, 1 PlayStation, 2 Switch
+std::atomic<bool> g_rebuild_controls{false};       // the CONTROLS tab's names changed
 constexpr double kMouseSens[] = {0.5, 0.75, 1.0, 1.5, 2.0, 3.0};
 std::atomic<int> g_shader_overlay{1};             // shader building indicator: 0 off, 1 while building, 2 always
 std::atomic<int> g_hud{0};                        // power-controls overlay: 0 off, 1 top left, 2 top right, 3 bottom left, 4 bottom right
@@ -331,6 +341,54 @@ std::string PadText(uint32_t b) {
   std::string t;
   for (const auto& e : k) if (b & e.bit) { if (!t.empty()) t += " + "; t += e.name; }
   return t.empty() ? "nothing" : t;
+}
+
+// ---- button names and remapping ----
+// Names by position: the bottom face button is A on Xbox, Cross on PlayStation and B on Switch.
+const char* const kInName[3][kPadIns] = {
+  {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "L3", "R3", "Back"},
+  {"Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "L3", "R3", "Share"},
+  {"B", "A", "Y", "X", "L", "R", "ZL", "ZR", "L-stick click", "R-stick click", "Minus"}};
+const char* const kLabelSet[3] = {"Xbox", "PlayStation", "Switch"};
+const char* StartName() { return g_labels.load() == 1 ? "Options" : g_labels.load() == 2 ? "Plus" : "Start"; }
+const char* InName(int i) { return kInName[std::clamp(g_labels.load(), 0, 2)][i]; }
+// The physical button that sends game button g (the first one, if several do); kPadIns if none.
+int PhysFor(int g) { for (int p = 0; p < kPadIns; ++p) if (g_pmap[p].load() == g) return p; return kPadIns; }
+const char* PhysName(int g) { const int p = PhysFor(g); return p < kPadIns ? InName(p) : "(none)"; }
+
+struct Preset { const char* name; uint8_t map[kPadIns]; };
+const Preset kPresets[] = {
+  {"Standard", {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}},
+  {"A and B swapped", {1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10}},
+  {"X and Y swapped", {0, 1, 3, 2, 4, 5, 6, 7, 8, 9, 10}},
+  {"Bumpers and triggers swapped", {0, 1, 2, 3, 6, 7, 4, 5, 8, 9, 10}},
+};
+int CurrentPreset() {
+  for (int i = 0; i < int(std::size(kPresets)); ++i) {
+    bool same = true;
+    for (int p = 0; p < kPadIns; ++p) same = same && g_pmap[p].load() == kPresets[i].map[p];
+    if (same) return i;
+  }
+  return -1;
+}
+void RemapChanged() { g_remap_on = CurrentPreset() != 0; }
+void SetPreset(int i) { for (int p = 0; p < kPadIns; ++p) g_pmap[p] = kPresets[i].map[p]; RemapChanged(); }
+std::string PresetText() {
+  const int i = CurrentPreset();
+  if (i < 0) return "Custom";
+  if (i == 1 && g_labels.load() == 1) return "Cross and Circle swapped";
+  if (i == 2 && g_labels.load() == 1) return "Square and Triangle swapped";
+  if (i == 3 && g_labels.load() == 1) return "L1/R1 and L2/R2 swapped";
+  if (i == 3 && g_labels.load() == 2) return "L/R and ZL/ZR swapped";
+  if ((i == 1 || i == 2) && g_labels.load() == 2) return i == 1 ? "B and A swapped" : "Y and X swapped";
+  return kPresets[i].name;
+}
+std::string RemapString() { std::string r; for (int p = 0; p < kPadIns; ++p) r += char('a' + g_pmap[p].load()); return r; }
+void RemapFromString(const std::string& v) {
+  if (v.size() != size_t(kPadIns)) return;
+  for (char c : v) if (c < 'a' || c >= 'a' + kPadIns) return;
+  for (int p = 0; p < kPadIns; ++p) g_pmap[p] = uint8_t(v[p] - 'a');
+  RemapChanged();
 }
 // Called from the SetFocus hook (game thread) for the local rider: cur = focus now, want = what the game is about to set.
 void FocusUse(float cur, float want) {
@@ -799,6 +857,8 @@ void SettingsLoad() {
     const size_t eq = line.find('=');
     if (eq == std::string::npos) continue;
     const std::string k = line.substr(0, eq); const int v = std::atoi(line.c_str() + eq + 1);
+    if (k == "remap") { RemapFromString(line.substr(eq + 1)); ++n; continue; }
+    if (k == "labels") { g_labels = (v >= 0 && v <= 2) ? v : 0; ++n; continue; }
     if (k == "hud") { g_hud = (v >= 0 && v <= 4) ? v : 0; ++n; continue; }
     if (k == "boost") { g_boost = (v >= 0 && v <= 2) ? v : 0; ++n; continue; }
     if (k == "riders") { g_riders = (v >= 1 && v <= 3) ? v : 1; ++n; continue; }
@@ -819,6 +879,8 @@ void SettingsSave() {
   f << "push=" << g_push_power.load() << '\n';
   f << "shaders=" << g_shader_overlay.load() << '\n';
   f << "mnk_sens=" << g_mnk_sens.load() << '\n';
+  f << "remap=" << RemapString() << '\n';
+  f << "labels=" << g_labels.load() << '\n';
 }
 bool Foreground() { DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &pid); return pid == GetCurrentProcessId(); }
 
@@ -973,6 +1035,34 @@ void Badge(ImDrawList* dl, ImVec2 c, float r, ImU32 col, const char* letter) {
   dl->AddText(DisplayFont(), fs, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), IM_COL32_WHITE, letter);
 }
 
+// A badge for face button i (kInA..kInY by position) in the chosen controller's style.
+void PadBadge(ImDrawList* dl, ImVec2 c, float r, int i) {
+  const int set = std::clamp(g_labels.load(), 0, 2);
+  if (set == 0) {   // Xbox: coloured letter badges
+    static const ImU32 col[4] = {IM_COL32(76, 175, 60, 255), IM_COL32(214, 44, 40, 255), IM_COL32(40, 110, 220, 255), IM_COL32(235, 180, 20, 255)};
+    Badge(dl, c, r, col[i & 3], kInName[0][i & 3]);
+    return;
+  }
+  if (set == 2) { Badge(dl, c, r, IM_COL32(40, 40, 44, 255), kInName[2][i & 3]); return; }   // Switch: dark badge, its letters
+  // PlayStation: dark badge with the shape drawn in
+  dl->AddCircleFilled(c, r, IM_COL32(235, 235, 235, 255));
+  dl->AddCircleFilled(c, r * 0.84f, IM_COL32(40, 40, 44, 255));
+  const float a = r * 0.42f, t = std::max(1.5f, r * 0.13f);
+  switch (i & 3) {
+    case kInA: {   // cross
+      const ImU32 k = IM_COL32(120, 160, 235, 255);
+      dl->AddLine(ImVec2(c.x - a, c.y - a), ImVec2(c.x + a, c.y + a), k, t);
+      dl->AddLine(ImVec2(c.x - a, c.y + a), ImVec2(c.x + a, c.y - a), k, t);
+      break;
+    }
+    case kInB: dl->AddCircle(c, a * 1.05f, IM_COL32(235, 90, 90, 255), 0, t); break;                           // circle
+    case kInX: dl->AddRect(ImVec2(c.x - a * 0.9f, c.y - a * 0.9f), ImVec2(c.x + a * 0.9f, c.y + a * 0.9f),
+                           IM_COL32(225, 130, 200, 255), 0.0f, 0, t); break;                                       // square
+    default: dl->AddTriangle(ImVec2(c.x, c.y - a * 1.05f), ImVec2(c.x + a, c.y + a * 0.75f), ImVec2(c.x - a, c.y + a * 0.75f),
+                             IM_COL32(90, 210, 160, 255), t); break;                                               // triangle
+  }
+}
+
 // ---- settings the in-game menu shares with SWS-Setup.exe (%LOCALAPPDATA%\SWSBR\setup.ini): used at the next start ----
 std::string LauncherIniPath() {
   char b[MAX_PATH] = {};
@@ -1055,6 +1145,44 @@ std::string MouseSensText() {
 
 class Menu final : public rex::ui::ImGuiDialog {
  public:
+  // The CONTROLS tab. Rebuilt when the button names change (the rows are named after the buttons).
+  static std::vector<Item> ControlsItems() {
+    const char* next = " Takes effect the next time you start the game from SWS-Setup.exe or its desktop shortcut.";
+    std::vector<Item> v = {
+      {"BUTTONS", nullptr, nullptr, ""},
+      {"Button names", [] { g_labels = (g_labels.load() + 1) % 3; g_rebuild_controls = true; }, [] { return std::string(kLabelSet[std::clamp(g_labels.load(), 0, 2)]); },
+       "Which controller's button names this menu and the power controls use: Xbox, PlayStation or Switch. Named by "
+       "position: the bottom face button is A on Xbox, Cross on PlayStation and B on Switch. The game's own prompts stay Xbox."},
+      {"Button layout", [] { const int i = CurrentPreset(); SetPreset(i < 0 ? 0 : (i + 1) % int(std::size(kPresets))); }, PresetText,
+       "Quick layouts: standard, the bottom and right face buttons swapped (Nintendo style), the left and top face buttons "
+       "swapped, or bumpers and triggers swapped. From Custom, this goes back to standard. Takes effect immediately."},
+    };
+    for (int p = 0; p < kPadIns; ++p) {
+      v.push_back({std::string("Press ") + InName(p),
+                   [p] { g_pmap[p] = uint8_t((g_pmap[p].load() + 1) % kPadIns); RemapChanged(); },
+                   [p] { return std::string("acts as ") + InName(g_pmap[p].load()); },
+                   std::string("What the game gets when you press ") + InName(p) + ". Use again to step through the game's "
+                   "buttons. Takes effect immediately. " + StartName() + " and the d-pad are never remapped, so " + StartName() + " + " +
+                   kInName[std::clamp(g_labels.load(), 0, 2)][kInBack] +
+                   " always opens this menu, and this menu always uses your real buttons."});
+    }
+    const std::vector<Item> rest = {
+      {"KEYBOARD AND MOUSE", nullptr, nullptr, ""},
+      {"Keyboard and mouse as the controller", [] { IniSet("mnk", IniGet("mnk", "0") == "1" ? "0" : "1"); }, [] { return IniOnOff("mnk"); },
+       std::string("Plays with keyboard and mouse in place of a controller.") + next},
+      {"Mouse moves the camera", [] { g_mnk_mouse = !g_mnk_mouse; ApplyLive(); }, [] { return OnOff(g_mnk_mouse); },
+       "With keyboard and mouse: the mouse works as the right stick (camera). Off: the right stick comes from keys only. "
+       "Takes effect immediately."},
+      {"Mouse sensitivity", [] { g_mnk_sens = (g_mnk_sens.load() + 1) % int(std::size(kMouseSens)); ApplyLive(); }, MouseSensText,
+       "How far the camera turns for a mouse movement. Takes effect immediately."},
+      {"ON SCREEN", nullptr, nullptr, ""},
+      {"Power controls on screen", [] { g_hud = (g_hud.load() + 1) % 5; }, HudText,
+       "Shows the focus-power buttons in a corner of the screen. Use again to move it to another corner, or turn it off."},
+        };
+    v.insert(v.end(), rest.begin(), rest.end());
+    return v;
+  }
+
   explicit Menu(rex::ui::ImGuiDrawer* d) : ImGuiDialog(d) {
     const char* next = " Takes effect the next time you start the game from SWS-Setup.exe or its desktop shortcut.";
     // Game settings first, cheats last.
@@ -1109,19 +1237,8 @@ class Menu final : public rex::ui::ImGuiDialog {
       {"Mute when in the background", [] { g_mute_bg = !g_mute_bg; ApplyLive(); }, [] { return OnOff(g_mute_bg); },
        "Silences the game while another window is in front, and brings the sound back when you return to it."},
     }});
-    tabs_.push_back({"CONTROLS", {
-      {"KEYBOARD AND MOUSE", nullptr, nullptr, ""},
-      {"Keyboard and mouse as the controller", [] { IniSet("mnk", IniGet("mnk", "0") == "1" ? "0" : "1"); }, [] { return IniOnOff("mnk"); },
-       std::string("Plays with keyboard and mouse in place of a controller.") + next},
-      {"Mouse moves the camera", [] { g_mnk_mouse = !g_mnk_mouse; ApplyLive(); }, [] { return OnOff(g_mnk_mouse); },
-       "With keyboard and mouse: the mouse works as the right stick (camera). Off: the right stick comes from keys only. "
-       "Takes effect immediately."},
-      {"Mouse sensitivity", [] { g_mnk_sens = (g_mnk_sens.load() + 1) % int(std::size(kMouseSens)); ApplyLive(); }, MouseSensText,
-       "How far the camera turns for a mouse movement. Takes effect immediately."},
-      {"ON SCREEN", nullptr, nullptr, ""},
-      {"Power controls on screen", [] { g_hud = (g_hud.load() + 1) % 5; }, HudText,
-       "Shows the focus-power buttons in a corner of the screen. Use again to move it to another corner, or turn it off."},
-    }});
+    controls_tab_ = int(tabs_.size());
+    tabs_.push_back({"CONTROLS", ControlsItems()});
     tabs_.push_back({"CHEATS", {
       {"EVERYTHING", nullptr, nullptr, ""},
       {"Unlock everything", [] { UnlockEverything(); }, nullptr,
@@ -1209,6 +1326,7 @@ class Menu final : public rex::ui::ImGuiDialog {
     if (now & kL3) r3_alone_ = false;
     if (!open && g_push_power.load() && (k_push || ((released & kR3) && r3_alone_ && SwsNow() - r3_t_ < 0.4))) g_push_req = SwsNow();
     ApplyMute();
+    if (g_rebuild_controls.exchange(false) && controls_tab_ >= 0) tabs_[controls_tab_].items = ControlsItems();
     DrawHud();
     DrawShaderIndicator();
     if (!open) return;
@@ -1274,14 +1392,14 @@ class Menu final : public rex::ui::ImGuiDialog {
           dtext(dl, ImVec2(x + fs * 0.45f, p.y + (h - dfs) * 0.5f), IM_COL32_WHITE, t, dfs);
           x += ts.x + fs * 1.6f;
         };
-        pill("LB");
+        pill(kInName[std::clamp(g_labels.load(), 0, 2)][kInLB]);
         for (int i = 0; i < ntabs; ++i) {
           const char* t = tabs_[i].name; const float tw = TextSize(disp, tfs, t).x + fs * 2.6f;
           if (i == tab_) { Brush(dl, ImVec2(x, p.y), ImVec2(x + tw, p.y + h), kInk); dtext(dl, ImVec2(x + fs * 0.7f, p.y + (h - tfs) * 0.5f), IM_COL32_WHITE, t, tfs); }
           else dtext(dl, ImVec2(x + fs * 0.7f, p.y + (h - tfs) * 0.5f), kSmoke, t, tfs);
           x += tw + fs * 0.4f;
         }
-        pill("RB");
+        pill(kInName[std::clamp(g_labels.load(), 0, 2)][kInRB]);
         ImGui::Dummy(ImVec2(content_w, h + fs * 0.7f));
       }
 
@@ -1352,13 +1470,15 @@ class Menu final : public rex::ui::ImGuiDialog {
       {
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const float r = fs * 0.8f, cy = p.y + fs * 1.3f;
-        Badge(dl, ImVec2(p.x + r, cy), r, kPadA, "A");
+        PadBadge(dl, ImVec2(p.x + r, cy), r, kInA);
         dtext(dl, ImVec2(p.x + r * 2.5f, cy - dfs * 0.5f), kInk, "SELECT", dfs);
         const float bx = p.x + fs * 7.5f;
-        Badge(dl, ImVec2(bx + r, cy), r, kPadB, "B");
+        PadBadge(dl, ImVec2(bx + r, cy), r, kInB);
         dtext(dl, ImVec2(bx + r * 2.5f, cy - dfs * 0.5f), kInk, "BACK", dfs);
         dl->AddText(ImVec2(p.x + fs * 14.0f, cy - fs * 0.5f), kSmoke,
-                    "LB / RB: tabs     START + BACK, both sticks or F9: close     Keys: arrows, Enter, Q / E, Esc");
+                    (std::string(kInName[std::clamp(g_labels.load(), 0, 2)][kInLB]) + " / " + kInName[std::clamp(g_labels.load(), 0, 2)][kInRB] +
+                     ": tabs     " + StartName() + " + " + InName(kInBack) +
+                     ", both sticks or F9: close     Keys: arrows, Enter, Q / E, Esc").c_str());
         ImGui::Dummy(ImVec2(content_w, footer_h));
       }
       ImGui::PopFont();
@@ -1440,15 +1560,16 @@ class Menu final : public rex::ui::ImGuiDialog {
       const float focus = RdF(base, c + 0x1C);
       int have = 0; for (int b = 0; b < 4; ++b) have += (mask >> b) & 1;
       ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "FOCUS POWERS  %d/4   focus %.0f", have, focus);
-      ImGui::Text("X       Focus on / off");                                  // confirmed: every FocusToggleEvent had X held
-      ImGui::Text("A       Power Shove  (Focus on, moving)   ?");
-      ImGui::Text("RT      Big Air  (Focus on: hold, let go at the lip)   ?");
+      // The game's X / A / RT / R3, shown as the physical button that sends them (button remapping, CONTROLS tab).
+      ImGui::Text("%-7s Focus on / off", PhysName(kInX));                    // confirmed: every FocusToggleEvent had X held
+      ImGui::Text("%-7s Power Shove  (Focus on, moving)   ?", PhysName(kInA));
+      ImGui::Text("%-7s Big Air  (Focus on: hold, let go at the lip)   ?", PhysName(kInRT));
       if (g_boost_climbing.load()) ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.5f, 1.0f), "LS up   Speed Boost: climbing, heading held (stick left / right turns)");
       else ImGui::Text("LS up   Speed Boost  (Focus on)%s", g_boost.load() ? "  + uphill push" : "");
       if (g_push_power.load()) {
         const double since = SwsNow() - g_push_t.load();
-        if (since < 2.5) ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.5f, 1.0f), "R3      Force Push: hit %u of %u riders in range", g_push_hit.load(), g_push_seen.load());
-        else ImGui::Text("R3      Force Push  (Focus on: click the right stick)");
+        if (since < 2.5) ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.5f, 1.0f), "%-7s Force Push: hit %u of %u riders in range", PhysName(kInR3), g_push_hit.load(), g_push_seen.load());
+        else ImGui::Text("%-7s Force Push  (Focus on: click the right stick)", PhysName(kInR3));
       }
       const double ago = SwsNow() - g_evt_t.load(); const int kind = g_evt_kind.load();
       if (kind >= 0 && ago < 1.0) ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.5f, 1.0f), "%s - held: %s", kEvtName[kind], PadText(g_evt_pad.load()).c_str());
@@ -1462,6 +1583,7 @@ class Menu final : public rex::ui::ImGuiDialog {
  private:
   struct Tab { const char* name; std::vector<Item> items; };
   std::vector<Tab> tabs_;
+  int controls_tab_ = -1;
   std::vector<int> sel_;
   int tab_ = 0;
   WORD prev_ = 0;
@@ -1629,6 +1751,22 @@ extern "C" REX_FUNC(sub_828DC848) {
 }
 
 bool SwsMenuOpen() { return g_open.load(); }
+
+// Button remapping for the pad hook (sws_auto.cpp): the game's XINPUT_STATE buttons and triggers, rewritten in place.
+void SwsRemapPad(uint16_t& buttons, uint8_t& lt, uint8_t& rt) {
+  if (!g_remap_on.load(std::memory_order_relaxed)) return;
+  uint8_t level[kPadIns];
+  for (int i = 0; i < kPadIns; ++i) level[i] = i == kInLT ? lt : i == kInRT ? rt : (buttons & kInBit[i]) ? 255 : 0;
+  uint16_t out = buttons; uint8_t olt = 0, ort = 0;
+  for (int i = 0; i < kPadIns; ++i) out &= uint16_t(~kInBit[i]);
+  for (int p = 0; p < kPadIns; ++p) {
+    const int g = g_pmap[p].load(std::memory_order_relaxed); const uint8_t v = level[p];
+    if (g == kInLT) olt = std::max(olt, v);
+    else if (g == kInRT) ort = std::max(ort, v);
+    else if (g < kPadIns && v > 30) out |= kInBit[g];
+  }
+  buttons = out; lt = olt; rt = ort;
+}
 // The SDK's OnConfigureFonts hook (sws_app.h): Windows' Impact and Segoe UI Semibold for the menu, baked large.
 void SwsConfigureFonts(ImFontAtlas* atlas) {
   char win[MAX_PATH] = {};

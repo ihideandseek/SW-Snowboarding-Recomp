@@ -60,6 +60,8 @@ class SetupForm : Form
     readonly CheckBox mnkCheck = new CheckBox();
     readonly CheckBox unlockCheck = new CheckBox();
     string aaSetting = "fxaa";   // edge smoothing; set from the in-game recomp menu (VIDEO tab), kept here
+    string upscaleSetting = "bilinear";   // final picture filter: bilinear / cas / fsr (in-game menu, VIDEO)
+    string anisoSetting = "5";            // texture filtering 0..5 (in-game menu, VIDEO)
     readonly Label toolsState = new Label();
     LinkLabel licLink;
     // null until the check has run; then empty when Visual Studio Build Tools and clang 20+ are both found.

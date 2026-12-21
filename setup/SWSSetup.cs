@@ -83,23 +83,23 @@ class SetupForm : Form
         Font = new Font("Segoe UI", 9.5f);
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Theme.Night;
-        ForeColor = Theme.Snow;
+        BackColor = Theme.Paper;
+        ForeColor = Theme.Ink;
+        BackgroundImageLayout = ImageLayout.None;
+        Resize += (s, e) => RedrawBackground();
         MinimumSize = new Size(720, 600);
         Size = new Size(760, 640);
         DoubleBuffered = true;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
         // Dock order: the last control added docks first, so the body (Fill) goes in first.
-        var body = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(28, 18, 28, 8), ColumnCount = 3, BackColor = Theme.Night };
+        var body = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(36, 168, 36, 8), ColumnCount = 3, BackColor = Color.Transparent };
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         body.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         body.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         Controls.Add(body);
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 76, BackColor = Theme.Deep, Padding = new Padding(28, 16, 28, 16) };
+        var footer = new Panel { Dock = DockStyle.Bottom, Height = 84, BackColor = Color.Transparent, Padding = new Padding(30, 14, 30, 16) };
         Controls.Add(footer);
-        var header = new HeaderBanner { Dock = DockStyle.Top, Height = 180 };
-        Controls.Add(header);
 
         int row = 0;
         Caption(body, row++, "DISC IMAGE");
@@ -110,13 +110,13 @@ class SetupForm : Form
         Caption(body, row++, "PICTURE");
         pictureBox.DropDownStyle = ComboBoxStyle.DropDownList;
         pictureBox.FlatStyle = FlatStyle.Flat;
-        pictureBox.BackColor = Theme.Field; pictureBox.ForeColor = Theme.Snow;
+        pictureBox.BackColor = Color.White; pictureBox.ForeColor = Theme.Ink; pictureBox.Font = new Font("Segoe UI", 10f);
         pictureBox.Items.AddRange(new object[] { "Sharp  -  1440p + FXAA", "Fast  -  720p, for slower graphics cards" });
         pictureBox.SelectedIndex = 0;
         pictureBox.Width = 300; pictureBox.Margin = new Padding(0, 2, 20, 2);
         Style(mnkCheck, "Keyboard + mouse as the controller");
         mnkCheck.Margin = new Padding(0, 4, 0, 0);
-        var pictureRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Dock = DockStyle.Fill, Margin = new Padding(0), BackColor = Theme.Night };
+        var pictureRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Dock = DockStyle.Fill, Margin = new Padding(0), BackColor = Color.Transparent };
         pictureRow.Controls.Add(pictureBox); pictureRow.Controls.Add(mnkCheck);
         body.Controls.Add(pictureRow, 0, row); body.SetColumnSpan(pictureRow, 3);
         row++;
@@ -125,7 +125,7 @@ class SetupForm : Form
         toolsCheck.Margin = new Padding(0, 16, 0, 0);
         body.Controls.Add(toolsCheck, 0, row); body.SetColumnSpan(toolsCheck, 3); row++;
         var lic = new LinkLabel { Text = "Ticking this accepts the Visual Studio licence terms.", AutoSize = true, Margin = new Padding(20, 0, 0, 2),
-            ForeColor = Theme.Mist, LinkColor = Theme.Ice, ActiveLinkColor = Theme.Snow, VisitedLinkColor = Theme.Ice, BackColor = Theme.Night };
+            ForeColor = Theme.Smoke, LinkColor = Theme.PadX, ActiveLinkColor = Theme.Ink, VisitedLinkColor = Theme.PadX, BackColor = Color.Transparent };
         lic.LinkArea = new LinkArea(lic.Text.IndexOf("Visual"), "Visual Studio licence terms".Length);
         lic.LinkClicked += (s, e) => OpenUrl(VsLicenseUrl);
         body.Controls.Add(lic, 0, row); body.SetColumnSpan(lic, 3); row++;
@@ -133,36 +133,36 @@ class SetupForm : Form
         shortcutCheck.Checked = true;
         body.Controls.Add(shortcutCheck, 0, row); body.SetColumnSpan(shortcutCheck, 3); row++;
 
-        bar.Dock = DockStyle.Fill; bar.Height = 14; bar.Margin = new Padding(0, 18, 0, 6);
+        bar.Dock = DockStyle.Fill; bar.Height = 18; bar.Margin = new Padding(0, 18, 0, 6);
         body.Controls.Add(bar, 0, row); body.SetColumnSpan(bar, 3); row++;
-        status.AutoSize = true; status.ForeColor = Theme.Snow; status.Font = new Font("Segoe UI Semibold", 10f);
+        status.AutoSize = true; status.ForeColor = Theme.Ink; status.BackColor = Color.Transparent; status.Font = new Font(Theme.Display, 15f);
         status.Text = "Pick your disc image, then press Install.";
         status.MaximumSize = new Size(680, 0);
         body.Controls.Add(status, 0, row); body.SetColumnSpan(status, 3); row++;
 
         Style(detailsCheck, "Show details");
-        detailsCheck.ForeColor = Theme.Mist;
+        detailsCheck.ForeColor = Theme.Smoke;
         detailsCheck.CheckedChanged += (s, e) => { log.Visible = detailsCheck.Checked; if (log.Visible && Height < 820) Height = 820; };
         body.Controls.Add(detailsCheck, 0, row); body.SetColumnSpan(detailsCheck, 3); row++;
 
         log.Multiline = true; log.ReadOnly = true; log.ScrollBars = ScrollBars.Both; log.WordWrap = false;
         log.Font = new Font("Consolas", 8.5f); log.Dock = DockStyle.Fill; log.Visible = false; log.MinimumSize = new Size(0, 120);
-        log.BackColor = Theme.Deep; log.ForeColor = Theme.Mist; log.BorderStyle = BorderStyle.None;
+        log.BackColor = Color.FromArgb(28, 28, 28); log.ForeColor = Color.FromArgb(220, 220, 220); log.BorderStyle = BorderStyle.None;
         body.RowStyles.Clear();
         for (int i = 0; i < row; i++) body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         body.Controls.Add(log, 0, row); body.SetColumnSpan(log, 3);
 
         // Footer: small ghost buttons on the left, the main actions on the right.
-        var left = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, BackColor = Theme.Deep };
-        var right = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Deep };
-        foreach (var b in new[] { savesBtn, logsBtn, folderBtn }) { b.Kind = FlatButton.Style.Ghost; b.Size = new Size(84, 40); b.Margin = new Padding(0, 2, 8, 0); left.Controls.Add(b); }
-        savesBtn.Text = "Saves"; savesBtn.Click += (s, e) => OpenSub("userdata");
-        logsBtn.Text = "Logs"; logsBtn.Click += (s, e) => OpenSub(Path.Combine("src", "logs"));
-        folderBtn.Text = "Folder"; folderBtn.Click += (s, e) => { if (Directory.Exists(dirBox.Text)) Process.Start("explorer.exe", Quote(dirBox.Text)); };
-        playBtn.Kind = FlatButton.Style.Accent; playBtn.Size = new Size(170, 44); playBtn.Margin = new Padding(12, 0, 0, 0);
+        var left = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, BackColor = Color.Transparent };
+        var right = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.RightToLeft, BackColor = Color.Transparent };
+        foreach (var b in new[] { savesBtn, logsBtn, folderBtn }) { b.Kind = FlatButton.Style.Ghost; b.Size = new Size(92, 44); b.Margin = new Padding(0, 4, 4, 0); left.Controls.Add(b); }
+        savesBtn.Text = "SAVES"; savesBtn.Click += (s, e) => OpenSub("userdata");
+        logsBtn.Text = "LOGS"; logsBtn.Click += (s, e) => OpenSub(Path.Combine("src", "logs"));
+        folderBtn.Text = "FOLDER"; folderBtn.Click += (s, e) => { if (Directory.Exists(dirBox.Text)) Process.Start("explorer.exe", Quote(dirBox.Text)); };
+        playBtn.Kind = FlatButton.Style.Accent; playBtn.Badge = "A"; playBtn.Size = new Size(180, 52); playBtn.Margin = new Padding(14, 0, 0, 0);
         playBtn.Text = "PLAY"; playBtn.Click += (s, e) => Play();
-        installBtn.Kind = FlatButton.Style.Primary; installBtn.Size = new Size(170, 44);
+        installBtn.Kind = FlatButton.Style.Primary; installBtn.Badge = "X"; installBtn.Size = new Size(200, 52);
         installBtn.Text = "INSTALL"; installBtn.Click += (s, e) => { if (proc != null) Cancel(); else Install(); };
         right.Controls.Add(playBtn); right.Controls.Add(installBtn);
         footer.Controls.Add(left); footer.Controls.Add(right);
@@ -177,33 +177,39 @@ class SetupForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        // Dark title bar on Windows 10 20H1+ and 11 (attribute 20; 19 on older 10 builds). Harmless where unsupported.
-        int on = 1;
-        try { if (DwmSetWindowAttribute(Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(Handle, 19, ref on, 4); } catch { }
+        RedrawBackground();
+    }
+
+    void RedrawBackground()
+    {
+        if (ClientSize.Width < 10 || ClientSize.Height < 10) return;
+        var old = BackgroundImage;
+        BackgroundImage = Backdrop.Render(ClientSize.Width, ClientSize.Height);
+        if (old != null) old.Dispose();
     }
 
     static void Caption(TableLayoutPanel t, int row, string text)
     {
-        var l = new Label { Text = text, AutoSize = true, ForeColor = Theme.Ice, Font = new Font("Segoe UI Semibold", 8.5f), Margin = new Padding(0, 10, 0, 3) };
+        var l = new Label { Text = text, AutoSize = true, ForeColor = Theme.Ink, BackColor = Color.Transparent, Font = new Font(Theme.Display, 13f), Margin = new Padding(0, 8, 0, 2) };
         t.Controls.Add(l, 0, row); t.SetColumnSpan(l, 3);
     }
 
     static void PathRow(TableLayoutPanel t, int row, TextBox box, Action onBrowse)
     {
         box.Dock = DockStyle.Fill; box.Margin = new Padding(0, 0, 8, 0);
-        box.BackColor = Theme.Field; box.ForeColor = Theme.Snow; box.BorderStyle = BorderStyle.FixedSingle;
+        box.BackColor = Color.White; box.ForeColor = Theme.Ink; box.BorderStyle = BorderStyle.FixedSingle;
         box.Font = new Font("Segoe UI", 10.5f);
         t.Controls.Add(box, 0, row); t.SetColumnSpan(box, 2);
-        var b = new FlatButton { Text = "Browse", Kind = FlatButton.Style.Ghost, Size = new Size(96, 30), Margin = new Padding(0) };
+        var b = new FlatButton { Text = "BROWSE", Kind = FlatButton.Style.Ghost, Size = new Size(104, 32), Margin = new Padding(0) };
         b.Click += (s, e) => onBrowse();
         t.Controls.Add(b, 2, row);
     }
 
     static void Style(CheckBox c, string text)
     {
-        c.Text = text; c.AutoSize = true; c.ForeColor = Theme.Snow; c.FlatStyle = FlatStyle.Flat;
-        c.FlatAppearance.BorderColor = Theme.Ice; c.FlatAppearance.CheckedBackColor = Theme.Field;
-        c.BackColor = Theme.Night;
+        c.Text = text; c.AutoSize = true; c.ForeColor = Theme.Ink; c.FlatStyle = FlatStyle.Flat;
+        c.FlatAppearance.BorderColor = Theme.Ink; c.FlatAppearance.CheckedBackColor = Color.White;
+        c.BackColor = Color.Transparent;
     }
 
     // ---------- settings and defaults ----------
@@ -530,6 +536,7 @@ class SetupForm : Form
     void SetBusy(bool busy)
     {
         installBtn.Text = busy ? "CANCEL" : (IsBuilt(InstallDir) ? "REBUILD" : "INSTALL");
+        installBtn.Badge = busy ? "B" : "X"; installBtn.Invalidate();
         playBtn.Enabled = !busy && IsBuilt(InstallDir);
         foreach (Control c in new Control[] { isoBox, dirBox, toolsCheck, pictureBox, mnkCheck }) c.Enabled = !busy;
         UseWaitCursor = false;
@@ -555,45 +562,171 @@ class SetupForm : Form
 }
 
 
-// ---------- look ----------
+// ---------- look: the game's menus (white snowy wash, black brush strokes, ink splatter, stencil capitals, pad badges) ----------
 static class Theme
 {
-    public static readonly Color Night = Color.FromArgb(12, 22, 38);     // window
-    public static readonly Color Deep  = Color.FromArgb(7, 14, 26);      // footer, log
-    public static readonly Color Field = Color.FromArgb(22, 38, 62);     // text boxes
-    public static readonly Color Snow  = Color.FromArgb(240, 246, 255);
-    public static readonly Color Mist  = Color.FromArgb(150, 172, 200);
-    public static readonly Color Ice   = Color.FromArgb(96, 196, 255);
-    public static readonly Color Glacier = Color.FromArgb(38, 120, 220);
-    public static readonly Color Flame = Color.FromArgb(255, 112, 32);   // Play
-    public static readonly Color Ember = Color.FromArgb(232, 72, 24);
+    public static readonly Color Paper = Color.FromArgb(238, 238, 236);
+    public static readonly Color Ink   = Color.FromArgb(16, 16, 16);
+    public static readonly Color Smoke = Color.FromArgb(105, 105, 105);
+    public static readonly Color PadA  = Color.FromArgb(76, 175, 60);
+    public static readonly Color PadB  = Color.FromArgb(214, 44, 40);
+    public static readonly Color PadX  = Color.FromArgb(40, 112, 214);
+    public static readonly Color PadY  = Color.FromArgb(244, 176, 40);
+    // Tall condensed capitals: Impact is on every Windows PC.
+    public static readonly string Display = "Impact";
 
-    public static GraphicsPath Round(RectangleF r, float rad)
+    public static Color Pad(string b)
     {
+        switch (b) { case "A": return PadA; case "B": return PadB; case "X": return PadX; case "Y": return PadY; }
+        return Smoke;
+    }
+
+    // A ragged brush stroke filling r: rough top and bottom edges, a tapered dry-brush tail on the right.
+    public static GraphicsPath Brush(RectangleF r, int seed)
+    {
+        var rnd = new Random(seed);
+        var pts = new List<PointF>();
+        int n = Math.Max(8, (int)(r.Width / 9));
+        for (int i = 0; i <= n; i++) pts.Add(new PointF(r.X + r.Width * i / n, r.Y + (float)rnd.NextDouble() * r.Height * 0.16f));
+        for (int i = 0; i < 4; i++)                    // dry-brush bristles at the end
+        {
+            float y = r.Y + r.Height * (0.2f + 0.2f * i);
+            pts.Add(new PointF(r.Right - (float)rnd.NextDouble() * 10, y));
+            pts.Add(new PointF(r.Right - 12 - (float)rnd.NextDouble() * 10, y + r.Height * 0.1f));
+        }
+        for (int i = n; i >= 0; i--) pts.Add(new PointF(r.X + r.Width * i / n, r.Bottom - (float)rnd.NextDouble() * r.Height * 0.16f));
         var p = new GraphicsPath();
-        float d = rad * 2;
-        p.AddArc(r.X, r.Y, d, d, 180, 90);
-        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        p.CloseFigure();
+        p.AddPolygon(pts.ToArray());
         return p;
+    }
+
+    public static void Badge(Graphics g, string letter, RectangleF r, bool enabled)
+    {
+        Color c = enabled ? Pad(letter) : Color.FromArgb(170, 170, 170);
+        using (var ring = new SolidBrush(Color.FromArgb(235, 235, 235))) g.FillEllipse(ring, r);
+        var inner = RectangleF.Inflate(r, -3, -3);
+        using (var b = new LinearGradientBrush(inner, Lighten(c, 0.35f), c, LinearGradientMode.Vertical)) g.FillEllipse(b, inner);
+        using (var pen = new Pen(Color.FromArgb(120, 0, 0, 0), 1f)) g.DrawEllipse(pen, inner);
+        using (var f = new Font(Display, r.Height * 0.45f))
+            TextRenderer.DrawText(g, letter, f, Rectangle.Round(inner), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+    }
+
+    public static Color Lighten(Color c, float t)
+    {
+        return Color.FromArgb(c.A, (int)(c.R + (255 - c.R) * t), (int)(c.G + (255 - c.G) * t), (int)(c.B + (255 - c.B) * t));
     }
 }
 
-// Flat rounded button: Accent (orange, Play), Primary (ice blue), Ghost (outline). Dims when disabled.
+// The window's backdrop, drawn once per size: misty snow wash, ink splatter, a vine flourish and the title.
+static class Backdrop
+{
+    public static Bitmap Render(int W, int H)
+    {
+        var bmp = new Bitmap(W, H);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Theme.Paper);
+            var rnd = new Random(11);
+            // Grey mist: soft diagonal streaks like blown snow.
+            for (int i = 0; i < 26; i++)
+            {
+                float x = (float)rnd.NextDouble() * W * 1.2f - W * 0.1f, y = (float)rnd.NextDouble() * H;
+                float w = 180 + (float)rnd.NextDouble() * 420, h = 30 + (float)rnd.NextDouble() * 90;
+                using (var b = new SolidBrush(Color.FromArgb(10 + rnd.Next(14), 90, 90, 95)))
+                {
+                    var st = g.Save();
+                    g.TranslateTransform(x, y); g.RotateTransform(-14 + (float)rnd.NextDouble() * 8);
+                    g.FillEllipse(b, -w / 2, -h / 2, w, h);
+                    g.Restore(st);
+                }
+            }
+            // Ragged grey edges, like the menu's worn frame.
+            using (var edge = new SolidBrush(Color.FromArgb(16, 60, 60, 60)))
+                for (int i = 0; i < 110; i++)
+                {
+                    float t = (float)rnd.NextDouble(), r = 4 + (float)rnd.NextDouble() * 14;
+                    int side = rnd.Next(4);
+                    float x = side == 0 ? t * W : side == 1 ? W - (float)rnd.NextDouble() * 14 : side == 2 ? t * W : (float)rnd.NextDouble() * 14;
+                    float y = side == 0 ? (float)rnd.NextDouble() * 14 : side == 1 ? t * H : side == 2 ? H - (float)rnd.NextDouble() * 14 : t * H;
+                    g.FillEllipse(edge, x - r, y - r, r * 2, r * 2);
+                }
+            Splatter(g, rnd, W * 0.70f, 120, 45, 0.55f);
+            Splatter(g, rnd, 26, H - 30, 26, 0.5f);
+            Vines(g, W - 24, 14, Math.Min(200f, W * 0.26f));
+
+            // Title: stencil capitals on a grey brush wash, a black brush banner under it.
+            using (var wash = Theme.Brush(new RectangleF(20, 26, 470, 70), 3))
+            using (var b = new SolidBrush(Color.FromArgb(38, 40, 40, 40))) g.FillPath(b, wash);
+            var st2 = g.Save();
+            g.TranslateTransform(36, 20); g.RotateTransform(-2.5f);
+            using (var f = new Font(Theme.Display, 40f))
+            using (var ink = new SolidBrush(Theme.Ink))
+                g.DrawString("SHAUN WHITE SNOWBOARDING", f, ink, 0, 0);
+            g.Restore(st2);
+            using (var banner = Theme.Brush(new RectangleF(30, 96, 430, 40), 5))
+            using (var b = new SolidBrush(Theme.Ink)) g.FillPath(b, banner);
+            using (var f = new Font(Theme.Display, 17f))
+                TextRenderer.DrawText(g, "PC RECOMP  /  RETAIL + TARGET EDITION", f, new Point(46, 102), Color.White, Color.Transparent);
+        }
+        return bmp;
+    }
+
+    static void Splatter(Graphics g, Random rnd, float cx, float cy, int n, float scale)
+    {
+        using (var b = new SolidBrush(Color.FromArgb(200, 18, 18, 18)))
+            for (int i = 0; i < n; i++)
+            {
+                double a = rnd.NextDouble() * Math.PI * 2, d = Math.Pow(rnd.NextDouble(), 1.6) * 90 * scale;
+                float r = (float)(1 + rnd.NextDouble() * (d < 25 ? 9 : 4));
+                g.FillEllipse(b, cx + (float)(Math.Cos(a) * d) - r, cy + (float)(Math.Sin(a) * d * 0.6) - r, r * 2, r * 2);
+            }
+    }
+
+    // Curling black vines growing from the top-right corner.
+    static void Vines(Graphics g, float x0, float y0, float size)
+    {
+        var rnd = new Random(5);
+        using (var pen = new Pen(Color.FromArgb(220, 16, 16, 16), 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            for (int i = 0; i < 7; i++)
+            {
+                float a = (float)(Math.PI * (0.78 + 0.2 * rnd.NextDouble()));
+                float len = size * (0.5f + (float)rnd.NextDouble() * 0.5f);
+                var p0 = new PointF(x0, y0 + i * 5);
+                var p3 = new PointF(x0 + (float)Math.Cos(a) * len, Math.Min(140f, y0 + 20 + (float)Math.Sin(a) * len * 1.4f + i * 9));
+                var p1 = new PointF(p0.X - len * 0.15f, p0.Y + len * 0.35f);
+                var p2 = new PointF(p3.X + len * 0.35f, p3.Y - len * 0.3f);
+                pen.Width = 2.8f - i * 0.25f;
+                g.DrawBezier(pen, p0, p1, p2, p3);
+                float cr = 6 + (float)rnd.NextDouble() * 7;      // the curl at the end
+                g.DrawArc(pen, p3.X - cr, p3.Y - cr, cr * 2, cr * 2, 90, 270);
+                using (var leaf = new SolidBrush(Color.FromArgb(220, 16, 16, 16)))
+                    for (int k = 1; k <= 3; k++)
+                    {
+                        float t = k / 4f, u = 1 - t;
+                        float lx = u*u*u*p0.X + 3*u*u*t*p1.X + 3*u*t*t*p2.X + t*t*t*p3.X;
+                        float ly = u*u*u*p0.Y + 3*u*u*t*p1.Y + 3*u*t*t*p2.Y + t*t*t*p3.Y;
+                        g.FillEllipse(leaf, lx - 4, ly - 2.5f, 8, 5);
+                    }
+            }
+    }
+}
+
+// A menu prompt: a black brush stroke with white stencil capitals and, for the main actions, the pad badge.
 class FlatButton : Button
 {
     public enum Style { Primary, Accent, Ghost }
     public Style Kind = Style.Primary;
+    public string Badge;
     bool hover, down;
 
     public FlatButton()
     {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
         FlatStyle = FlatStyle.Flat; FlatAppearance.BorderSize = 0;
+        BackColor = Color.Transparent;
         Cursor = Cursors.Hand;
-        Font = new Font("Segoe UI Semibold", 10f);
+        Font = new Font(Theme.Display, 15f);
     }
 
     protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -606,37 +739,26 @@ class FlatButton : Button
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(Parent != null ? Parent.BackColor : Theme.Night);
-        var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-        using (var path = Theme.Round(r, Math.Min(10f, Height / 2f - 1)))
-        {
-            Color a, b, text;
-            if (Kind == Style.Accent) { a = Theme.Flame; b = Theme.Ember; text = Color.White; }
-            else if (Kind == Style.Primary) { a = Theme.Ice; b = Theme.Glacier; text = Color.White; }
-            else { a = b = Color.FromArgb(hover ? 40 : 0, Theme.Ice); text = Theme.Snow; }
-            if (!Enabled) { a = Blend(a, Theme.Night, 0.7f); b = Blend(b, Theme.Night, 0.7f); text = Blend(text, Theme.Night, 0.55f); }
-            else if (down) { a = Blend(a, Color.Black, 0.15f); b = Blend(b, Color.Black, 0.15f); }
-            else if (hover && Kind != Style.Ghost) { a = Blend(a, Color.White, 0.15f); b = Blend(b, Color.White, 0.1f); }
-            using (var br = new LinearGradientBrush(new RectangleF(0, 0, Width, Height + 1), a, b, LinearGradientMode.Vertical)) g.FillPath(br, path);
-            if (Kind == Style.Ghost)
-                using (var pen = new Pen(Enabled ? Color.FromArgb(hover ? 220 : 120, Theme.Ice) : Color.FromArgb(50, Theme.Ice), 1.2f)) g.DrawPath(pen, path);
-            else if (Enabled && Kind == Style.Accent)
-                using (var glow = new Pen(Color.FromArgb(90, 255, 200, 150), 1f)) g.DrawPath(glow, path);
-            TextRenderer.DrawText(g, Text, Font, Rectangle.Round(r), text,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-        }
+        float off = down ? 1.5f : 0;
+        bool small = Kind == Style.Ghost;
+        float badge = string.IsNullOrEmpty(Badge) ? 0 : Height - 8;
+        var stroke = new RectangleF(badge * 0.55f + off, (small ? 5 : 7) + off, Width - badge * 0.55f - 2, Height - (small ? 10 : 14));
+        Color ink = !Enabled ? Color.FromArgb(165, 165, 165) : small ? Color.FromArgb(hover ? 30 : 60, 60, 60) : Theme.Ink;
+        using (var path = Theme.Brush(stroke, Text.GetHashCode() & 0xffff))
+        using (var b = new SolidBrush(ink)) g.FillPath(b, path);
+        if (hover && Enabled && !small)
+            using (var pen = new Pen(Color.FromArgb(160, Theme.Pad(Badge)), 2f)) g.DrawLine(pen, stroke.X + 8, stroke.Bottom + 2, stroke.Right - 18, stroke.Bottom + 1);
+        var textRect = new Rectangle((int)(stroke.X + badge * 0.5f + 6), (int)stroke.Y, (int)(stroke.Width - badge * 0.5f - 14), (int)stroke.Height);
+        TextRenderer.DrawText(g, Text, small ? new Font(Theme.Display, 12f) : Font, textRect, Enabled ? Color.White : Color.FromArgb(235, 235, 235),
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        if (badge > 0) Theme.Badge(g, Badge, new RectangleF(2 + off, 4 + off, badge, badge), Enabled);
         if (Focused && ShowFocusCues)
-            using (var pen = new Pen(Color.FromArgb(160, Theme.Snow)) { DashStyle = DashStyle.Dot })
-                g.DrawRectangle(pen, 3, 3, Width - 7, Height - 7);
-    }
-
-    static Color Blend(Color c, Color to, float t)
-    {
-        return Color.FromArgb(c.A, (int)(c.R + (to.R - c.R) * t), (int)(c.G + (to.G - c.G) * t), (int)(c.B + (to.B - c.B) * t));
+            using (var pen = new Pen(Color.FromArgb(140, Theme.Ink)) { DashStyle = DashStyle.Dot })
+                g.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
     }
 }
 
-// Rounded progress track with an ice-to-orange fill (0..1000).
+// Progress: a grey brush track filled with black ink, a green edge where it's going.
 class SnowProgress : Control
 {
     int value;
@@ -645,94 +767,22 @@ class SnowProgress : Control
 
     public SnowProgress()
     {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(Parent != null ? Parent.BackColor : Theme.Night);
-        var track = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-        float rad = track.Height / 2f;
-        using (var p = Theme.Round(track, rad)) using (var b = new SolidBrush(Theme.Field)) g.FillPath(b, p);
+        var track = new RectangleF(0, 0, Width - 1, Height - 1);
+        using (var p = Theme.Brush(track, 9)) using (var b = new SolidBrush(Color.FromArgb(70, 60, 60, 60))) g.FillPath(b, p);
         float w = track.Width * value / Maximum;
-        if (w < 1) return;
-        var fill = new RectangleF(track.X, track.Y, Math.Max(w, track.Height), track.Height);
-        using (var p = Theme.Round(fill, rad))
-        using (var b = new LinearGradientBrush(new RectangleF(0, 0, Width, Height), Theme.Ice, Theme.Flame, LinearGradientMode.Horizontal))
-        {
-            g.FillPath(b, p);
-            using (var shine = new SolidBrush(Color.FromArgb(60, Color.White)))
-                g.FillRectangle(shine, fill.X + rad, fill.Y + 2, Math.Max(0, fill.Width - 2 * rad), fill.Height / 3f);
-        }
-    }
-}
-
-// The banner: night sky, two ridges of snowy peaks, falling snow and the title. Drawn in code (no game artwork).
-class HeaderBanner : Control
-{
-    readonly PointF[] flakes;
-
-    public HeaderBanner()
-    {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        var rnd = new Random(7);
-        flakes = new PointF[90];
-        for (int i = 0; i < flakes.Length; i++) flakes[i] = new PointF((float)rnd.NextDouble(), (float)rnd.NextDouble());
-    }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        float W = Width, H = Height;
-        using (var sky = new LinearGradientBrush(new RectangleF(0, 0, W, H + 1), Color.FromArgb(10, 30, 70), Color.FromArgb(40, 110, 190), LinearGradientMode.Vertical))
-            g.FillRectangle(sky, 0, 0, W, H);
-        // Back ridge
-        Ridge(g, W, H, new[] { 0f, .62f, .10f, .40f, .22f, .55f, .36f, .28f, .50f, .48f, .63f, .22f, .78f, .46f, .90f, .34f, 1f, .52f },
-              Color.FromArgb(70, 120, 180), Color.FromArgb(40, 80, 140), 0.0f);
-        // Front ridge, with snow caps
-        var front = new[] { 0f, .86f, .14f, .60f, .27f, .80f, .44f, .38f, .58f, .72f, .72f, .50f, .86f, .78f, 1f, .64f };
-        Ridge(g, W, H, front, Color.FromArgb(225, 236, 250), Color.FromArgb(150, 180, 215), 0.0f);
-        // Snow
-        using (var b = new SolidBrush(Color.FromArgb(200, 255, 255, 255)))
-            for (int i = 0; i < flakes.Length; i++)
-            {
-                float s = 1.2f + (i % 3);
-                g.FillEllipse(b, flakes[i].X * W, flakes[i].Y * H * 0.75f, s, s);
-            }
-        // A board's carve line across the slope
-        using (var pen = new Pen(Color.FromArgb(150, 255, 140, 60), 3f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-            g.DrawBezier(pen, W * .50f, H * .98f, W * .58f, H * .80f, W * .66f, H * .92f, W * .74f, H * .70f);
-        // Title
-        using (var shadow = new SolidBrush(Color.FromArgb(120, 0, 10, 30)))
-        using (var white = new SolidBrush(Color.White))
-        using (var f1 = new Font("Segoe UI Black", 24f, FontStyle.Italic))
-        using (var f2 = new Font("Segoe UI Semibold", 9.5f))
-        {
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            g.DrawString("SHAUN WHITE", f1, shadow, 30, 20);
-            g.DrawString("SHAUN WHITE", f1, white, 28, 18);
-            float y2 = 18 + f1.GetHeight(g) * 0.92f, y3 = y2 + f1.GetHeight(g) + 4;
-            g.DrawString("SNOWBOARDING", f1, shadow, 30, y2 + 2);
-            g.DrawString("SNOWBOARDING", f1, white, 28, y2);
-            using (var tag = new SolidBrush(Color.FromArgb(255, 120, 40)))
-                g.FillRectangle(tag, 32, y3, 4, f2.GetHeight(g));
-            using (var sub = new SolidBrush(Color.FromArgb(225, 240, 250)))
-                g.DrawString("PC RECOMP   |   RETAIL + TARGET LIMITED EDITION", f2, sub, 42, y3);
-        }
-    }
-
-    static void Ridge(Graphics g, float W, float H, float[] xy, Color top, Color bottom, float lift)
-    {
-        var pts = new List<PointF> { new PointF(0, H) };
-        for (int i = 0; i < xy.Length; i += 2) pts.Add(new PointF(xy[i] * W, (xy[i + 1] - lift) * H));
-        pts.Add(new PointF(W, H));
-        using (var path = new GraphicsPath())
-        {
-            path.AddPolygon(pts.ToArray());
-            using (var b = new LinearGradientBrush(new RectangleF(0, H * 0.2f, W, H * 0.8f + 1), top, bottom, LinearGradientMode.Vertical)) g.FillPath(b, path);
-        }
+        if (w < 2) return;
+        var state = g.Save();
+        g.SetClip(new RectangleF(0, 0, w, Height));
+        using (var p = Theme.Brush(track, 9)) using (var b = new SolidBrush(Theme.Ink)) g.FillPath(b, p);
+        g.Restore(state);
+        using (var edge = new SolidBrush(Theme.PadA)) g.FillRectangle(edge, Math.Max(0, w - 4), track.Height * 0.2f, 4, track.Height * 0.6f);
     }
 }

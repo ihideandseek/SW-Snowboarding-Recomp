@@ -131,6 +131,7 @@ std::atomic<uint32_t> g_false_items{0}, g_false_mountains{0}, g_false_requiremen
 std::atomic<uint32_t> g_rider_focus{0};          // the local rider's FocusComponent (learned in the sub_827E0B68 hook)
 std::atomic<uint32_t> g_focus_syncs{0};
 std::atomic<bool> g_no_oob{false}, g_no_death{false};
+std::atomic<int> g_shader_overlay{1};             // shader building indicator: 0 off, 1 while building, 2 always
 std::atomic<int> g_hud{0};                        // power-controls overlay: 0 off, 1 top left, 2 top right, 3 bottom left, 4 bottom right
 std::atomic<uint32_t> g_oob_seen{0}, g_oob_blocked{0}, g_death_seen{0}, g_death_blocked{0};
 std::atomic<float> g_use_rate{0.0f};              // focus change per second, averaged over half a second
@@ -765,6 +766,7 @@ void SettingsLoad() {
     if (k == "boost") { g_boost = (v >= 0 && v <= 2) ? v : 0; ++n; continue; }
     if (k == "riders") { g_riders = (v >= 1 && v <= 3) ? v : 1; ++n; continue; }
     if (k == "push") { g_push_power = (v >= 0 && v <= 2) ? v : 0; ++n; continue; }
+    if (k == "shaders") { g_shader_overlay = (v >= 0 && v <= 2) ? v : 1; ++n; continue; }
     for (const auto& s : kSettings) if (k == s.key) { *s.flag = v != 0; ++n; }
   }
   if (n) REXLOG_INFO("sws cheats: {} settings loaded from {}", n, SettingsPath());
@@ -777,6 +779,7 @@ void SettingsSave() {
   f << "boost=" << g_boost.load() << '\n';
   f << "riders=" << g_riders.load() << '\n';
   f << "push=" << g_push_power.load() << '\n';
+  f << "shaders=" << g_shader_overlay.load() << '\n';
 }
 bool Foreground() { DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &pid); return pid == GetCurrentProcessId(); }
 
@@ -794,6 +797,26 @@ std::string OnOffBlocked(const std::atomic<bool>& b, const std::atomic<uint32_t>
   char t[96]; std::snprintf(t, sizeof(t), "%s   (game asked %u times, %u ignored)", b.load() ? "ON " : "off", seen.load(), blocked.load());
   return t;
 }
+std::string ShaderOverlayText() {
+  static const char* k[] = {"off", "while building", "always"};
+  return k[g_shader_overlay.load() % 3];
+}
+
+// Shader build status from the GPU plugin (tools\Patch-SdkShaderStatus.ps1 exports it). Looked up once; an SDK without
+// that edit just has no indicator.
+using PipelineStatusFn = int (*)(uint64_t*);
+PipelineStatusFn PipelineStatus() {
+  static const PipelineStatusFn fn = [] {
+    for (const char* m : {"rexgpu-xenos.dll", "rexruntime.dll"}) {
+      if (HMODULE h = GetModuleHandleA(m)) {
+        if (FARPROC p = GetProcAddress(h, "sws_pipeline_status")) return reinterpret_cast<PipelineStatusFn>(p);
+      }
+    }
+    return PipelineStatusFn(nullptr);
+  }();
+  return fn;
+}
+
 std::string HudText() {
   static const char* k[] = {"off", "top left", "top right", "bottom left", "bottom right"};
   return k[g_hud.load() % 5];
@@ -915,6 +938,8 @@ class Menu final : public rex::ui::ImGuiDialog {
       {"EXPERIMENTAL (may skip or break progression; use a throwaway save)", nullptr, nullptr},
       {"Mountain-available checks always pass", [] { g_pass_mountains = !g_pass_mountains; }, [] { return OnOffSeen(g_pass_mountains, g_seen_mountains, g_false_mountains); }},
       {"Requirement checks always pass (challenges)", [] { g_pass_requirements = !g_pass_requirements; }, [] { return OnOffSeen(g_pass_requirements, g_seen_requirements, g_false_requirements); }},
+      {"DISPLAY", nullptr, nullptr},
+      {"Shader building indicator (off / while building / always)", [] { g_shader_overlay = (g_shader_overlay.load() + 1) % 3; }, ShaderOverlayText},
       {"GAME", nullptr, nullptr},
       {"Quit the game (saves these settings; save your progress in the game first)", [] { QuitGame(); }, nullptr},
     };
@@ -951,6 +976,7 @@ class Menu final : public rex::ui::ImGuiDialog {
     if (now & kL3) r3_alone_ = false;
     if (!open && g_push_power.load() && (k_push || ((released & kR3) && r3_alone_ && SwsNow() - r3_t_ < 0.4))) g_push_req = SwsNow();
     DrawHud();
+    DrawShaderIndicator();
     if (!open) return;
 
     const int n = int(items_.size());
@@ -1036,6 +1062,50 @@ class Menu final : public rex::ui::ImGuiDialog {
     if (run >= 0 && selectable(run)) { items_[run].run(); SettingsSave(); }
   }
 
+  // Bottom-left banner while the GPU builds shaders/pipelines (new effects compile in the background, and the cache keeps
+  // them for next time). "While building" stays up a moment after it ends so a burst doesn't flicker.
+  void DrawShaderIndicator() {
+    const int mode = g_shader_overlay.load();
+    if (!mode) return;
+    uint64_t created = 0;
+    const PipelineStatusFn fn = PipelineStatus();
+    const bool busy = fn && fn(&created) != 0;
+    const double t = SwsNow();
+    if (busy) shader_busy_t_ = t;
+    const bool recent = t - shader_busy_t_ < 1.5;
+    if (mode == 1 && !recent) return;
+    if (!fn && mode == 1) return;
+
+    char text[96];
+    if (!fn) std::snprintf(text, sizeof(text), "SHADER STATUS NOT AVAILABLE (REBUILD THE SDK)");
+    else if (recent) {
+      static const char* dots[] = {"", ".", "..", "..."};
+      std::snprintf(text, sizeof(text), "BUILDING SHADERS%-3s  %llu READY", dots[int(t * 3.0) % 4], (unsigned long long)created);
+    } else std::snprintf(text, sizeof(text), "SHADERS READY: %llu", (unsigned long long)created);
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    float x0 = vp->WorkPos.x, y0 = vp->WorkPos.y, w = vp->WorkSize.x, h = vp->WorkSize.y;
+    if (w > 0.0f && h > 0.0f) {   // stay inside the centred 16:9 picture
+      if (w * 9.0f > h * 16.0f) { const float pw = h * 16.0f / 9.0f; x0 += (w - pw) * 0.5f; w = pw; }
+      else { const float ph = w * 9.0f / 16.0f; y0 += (h - ph) * 0.5f; h = ph; }
+    }
+    const float fs = ImGui::GetFontSize(), m = fs * 1.5f;
+    ImGui::SetNextWindowPos(ImVec2(x0 + m, y0 + h - m), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+    ImGui::SetNextWindowBgAlpha(0.0f);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove |
+                                   ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground;
+    if (ImGui::Begin("##swsshaders", nullptr, flags)) {
+      ImDrawList* dl = ImGui::GetWindowDrawList();
+      const ImVec2 p = ImGui::GetCursorScreenPos();
+      const float tw = ImGui::CalcTextSize(text).x, bh = fs * 1.6f, bw = tw + fs * 3.2f;
+      Brush(dl, p, ImVec2(p.x + bw, p.y + bh), recent ? kInk : IM_COL32(16, 16, 16, 170));
+      dl->AddText(ImVec2(p.x + fs * 0.7f, p.y + (bh - fs) * 0.5f), IM_COL32_WHITE, text);
+      ImGui::Dummy(ImVec2(bw, bh));
+    }
+    ImGui::End();
+  }
+
   // Small always-on list of the focus-power controls, shown while a rider exists. No input, no focus.
   void DrawHud() {
     const int where = g_hud.load();
@@ -1088,6 +1158,7 @@ class Menu final : public rex::ui::ImGuiDialog {
   bool close_on_b_ = false;
   double r3_t_ = -1.0e9;
   bool r3_alone_ = false;
+  double shader_busy_t_ = -1.0e9;
 };
 
 rex::ui::ImGuiDrawer* g_drawer = nullptr;

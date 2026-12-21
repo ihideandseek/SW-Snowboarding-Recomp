@@ -58,6 +58,10 @@ class SetupForm : Form
     readonly CheckBox toolsCheck = new CheckBox();
     readonly CheckBox shortcutCheck = new CheckBox();
     readonly CheckBox mnkCheck = new CheckBox();
+    readonly Label toolsState = new Label();
+    LinkLabel licLink;
+    // null until the check has run; then empty when Visual Studio Build Tools and clang 20+ are both found.
+    volatile string[] missingTools;
     readonly FlatButton savesBtn = new FlatButton();
     readonly FlatButton logsBtn = new FlatButton();
     readonly ComboBox pictureBox = new ComboBox();
@@ -119,10 +123,13 @@ class SetupForm : Form
         body.Controls.Add(pictureRow, 0, row); body.SetColumnSpan(pictureRow, 3);
         row++;
 
-        Style(toolsCheck, "Install Microsoft's C++ build tools and LLVM if missing (one admin prompt)");
+        Style(toolsCheck, "Install the build tools this PC is missing (one administrator prompt)");
         toolsCheck.Margin = new Padding(S(0), S(16), S(0), S(0));
         body.Controls.Add(toolsCheck, 0, row); body.SetColumnSpan(toolsCheck, 3); row++;
-        var lic = new LinkLabel { Text = "Ticking this accepts the Visual Studio licence terms.", AutoSize = true, Margin = new Padding(S(20), S(0), S(0), S(2)),
+        toolsState.AutoSize = true; toolsState.BackColor = Theme.Paper; toolsState.ForeColor = Theme.Smoke;
+        toolsState.Margin = new Padding(S(20), S(2), 0, 0); toolsState.Text = "Checking which build tools this PC has...";
+        body.Controls.Add(toolsState, 0, row); body.SetColumnSpan(toolsState, 3); row++;
+        var lic = licLink = new LinkLabel { Text = "Ticking this accepts the Visual Studio licence terms.", AutoSize = true, Margin = new Padding(S(20), S(0), S(0), S(2)),
             ForeColor = Theme.Smoke, LinkColor = Theme.PadX, ActiveLinkColor = Theme.Ink, VisitedLinkColor = Theme.PadX, BackColor = Theme.Paper };
         lic.LinkArea = new LinkArea(lic.Text.IndexOf("Visual"), "Visual Studio licence terms".Length);
         lic.LinkClicked += (s, e) => OpenUrl(VsLicenseUrl);
@@ -166,6 +173,7 @@ class SetupForm : Form
         footer.Controls.Add(left); footer.Controls.Add(right);
 
         LoadSettings();
+        Shown += (s, e) => new Thread(() => { var m = DetectMissingTools(); BeginInvoke((Action)(() => ShowTools(m))); }) { IsBackground = true }.Start();
         Shown += (s, e) => { isoBox.SelectionStart = isoBox.TextLength; isoBox.SelectionLength = 0; (IsBuilt(InstallDir) ? playBtn : installBtn).Focus(); };
         dirBox.TextChanged += (s, e) => RefreshState();
         RefreshState();
@@ -294,15 +302,17 @@ class SetupForm : Form
                 MessageBox.Show(this, string.Format("Only {0:0.0} GB is free on {1}. The build needs about 15 GB. Continue anyway?", free / 1073741824.0, root),
                     AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
         } catch { }
-        if (!toolsCheck.Checked)
+        string[] missing = missingTools ?? DetectMissingTools();
+        if (missing.Length == 0) toolsCheck.Checked = false;   // nothing to install: don't pass the licence switch
+        else if (!toolsCheck.Checked)
         {
             var r = MessageBox.Show(this,
-                "Should setup install Microsoft's C++ build tools and LLVM if this PC doesn't have them?\n\n" +
-                "They are free but needed to build the game. Choosing Yes accepts the Visual Studio licence terms (" + VsLicenseUrl + ").\n\n" +
-                "Choose No only if you have installed Visual Studio 2022 Build Tools (C++) and LLVM 20+ yourself.",
-                AppTitle, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-            if (r == DialogResult.Cancel) return;
-            toolsCheck.Checked = r == DialogResult.Yes;
+                "This PC needs " + string.Join(" and ", missing) + " to build the game.\n\n" +
+                "Install them now? They are free. Windows asks for administrator approval once, and choosing Yes accepts " +
+                "the Visual Studio licence terms (" + VsLicenseUrl + ").",
+                AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (r != DialogResult.Yes) { status.Text = "Setup needs " + string.Join(" and ", missing) + ". Tick the box to install them."; return; }
+            toolsCheck.Checked = true;
         }
         SaveSettings();
         cancelled = false; lastError = null;
@@ -470,6 +480,63 @@ class SetupForm : Form
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.Combine(dir, "src") });
             return null;
         } catch (Exception e) { return "The game could not be started: " + e.Message; }
+    }
+
+    // ---------- build tools: the same checks as launcher\Install-SWS.ps1 (Find-Vs, Find-Clang) ----------
+    static string[] DetectMissingTools()
+    {
+        var missing = new List<string>();
+        string vs = FindVs();
+        if (vs == null) missing.Add("Visual Studio 2022 Build Tools (C++)");
+        var clangs = new List<string>();
+        if (vs != null) clangs.Add(Path.Combine(vs, @"VC\Tools\Llvm\x64\bin\clang.exe"));
+        clangs.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"LLVM\bin\clang.exe"));
+        if (!clangs.Any(c => File.Exists(c) && ClangMajor(c) >= 20)) missing.Add("LLVM/clang 20 or newer");
+        return missing.ToArray();
+    }
+
+    static string FindVs()
+    {
+        string pf86 = Environment.GetEnvironmentVariable("ProgramFiles(x86)") ?? "";
+        string vswhere = Path.Combine(pf86, @"Microsoft Visual Studio\Installer\vswhere.exe");
+        if (!File.Exists(vswhere)) return null;
+        string first = RunFirstLine(vswhere, "-version [17.0,18.0) -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath");
+        return string.IsNullOrEmpty(first) || !Directory.Exists(first) ? null : first;
+    }
+
+    static int ClangMajor(string exe)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(RunFirstLine(exe, "--version") ?? "", @"version (\d+)\.");
+        return m.Success ? int.Parse(m.Groups[1].Value) : 0;
+    }
+
+    static string RunFirstLine(string exe, string args)
+    {
+        try {
+            using (var p = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }))
+            {
+                string line = p.StandardOutput.ReadLine();
+                p.WaitForExit(15000);
+                return line == null ? null : line.Trim();
+            }
+        } catch { return null; }
+    }
+
+    void ShowTools(string[] missing)
+    {
+        missingTools = missing;
+        if (missing.Length == 0)
+        {
+            toolsCheck.Checked = false; toolsCheck.Visible = false; licLink.Visible = false;
+            toolsState.Text = "Build tools: Visual Studio Build Tools and LLVM/clang are already installed.";
+            toolsState.ForeColor = Color.FromArgb(40, 120, 40);
+            toolsState.Margin = new Padding(0, S(14), 0, 0);
+            return;
+        }
+        toolsCheck.Visible = true;
+        toolsState.Text = "Needed: " + string.Join(" and ", missing) + ".";
+        licLink.Visible = true;
+        toolsState.ForeColor = Theme.PadB;
     }
 
     // Problems that stop the game from running on this PC at all, found before a long build.

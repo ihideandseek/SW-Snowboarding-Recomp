@@ -418,6 +418,9 @@ class SetupForm : Form
                     if (e.Name == "sws_bundled.txt") continue;   // written last, so a cut-off unpack is redone
                     Directory.CreateDirectory(Path.GetDirectoryName(target));
                     e.ExtractToFile(target, true);
+                    // Zip times have no time zone: one packed on a UTC machine lands hours in the future here, and
+                    // ninja then regenerates build.ninja forever ("still dirty after 100 tries"). Date files now.
+                    File.SetLastWriteTime(target, DateTime.Now);
                 }
                 stampEntry.ExtractToFile(Path.Combine(src, "sws_bundled.txt"), true);
             }

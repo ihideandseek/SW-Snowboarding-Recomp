@@ -268,6 +268,7 @@ if (Test-Path $dev) {
                 if (-not $dst.StartsWith($full, [StringComparison]::OrdinalIgnoreCase)) { continue }
                 New-Item -ItemType Directory -Force (Split-Path -Parent $dst) | Out-Null
                 [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dst, $true)
+                [IO.File]::SetLastWriteTime($dst, [DateTime]::Now)   # zip times carry no time zone (see below)
             }
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $stampFile, $true)
         } else { Note "Bundled source $want is already unpacked" }
@@ -294,6 +295,14 @@ if (Test-Path $dev) {
     if ($LASTEXITCODE -ne 0) { Fail "Version '$Branch' was not found in the source." 6 }
     git -C $Src merge --ff-only "origin/$Branch" 2>$null | Out-Null   # a branch moves forward; a tag has nothing to merge
 }
+# Source files dated in the future make ninja regenerate build.ninja forever ("manifest 'build.ninja' still dirty
+# after 100 tries"). Zip times carry no time zone, so source packed on a UTC machine and unpacked west of it lands
+# hours ahead. Re-date any such file (not the SDK, the game files or build output, which this never unpacked).
+$soon = (Get-Date).AddMinutes(2)
+Get-ChildItem -LiteralPath $Src -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin @('.deps', 'game', 'game.partial', 'logs') } |
+    ForEach-Object { if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue } else { $_ } } |
+    Where-Object { $_.LastWriteTime -gt $soon -and $_.FullName -notmatch '\\app\\out\\' } |
+    ForEach-Object { try { $_.LastWriteTime = Get-Date } catch { } }
 $bundled = Join-Path $Src 'sws_bundled.txt'
 $commit = if (Test-Path -LiteralPath $bundled) { (Get-Content -LiteralPath $bundled -TotalCount 1).Trim() } else { (git -C $Src rev-parse HEAD 2>$null | Select-Object -First 1) }
 $Exe  = Join-Path $Src 'app\out\build\win-amd64-relwithdebinfo\sws.exe'

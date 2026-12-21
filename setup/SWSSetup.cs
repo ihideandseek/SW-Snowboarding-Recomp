@@ -474,13 +474,30 @@ class SetupForm : Form
 
     // Problems that stop the game from running on this PC at all, found before a long build.
     [DllImport("kernel32.dll")] static extern bool IsProcessorFeaturePresent(int feature);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct OsVersionInfo
+    {
+        public int Size, Major, Minor, Build, Platform;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string CsdVersion;
+    }
+    [DllImport("ntdll.dll")] static extern int RtlGetVersion(ref OsVersionInfo info);
+
+    static int RealWindowsMajor()
+    {
+        try {
+            var v = new OsVersionInfo { Size = Marshal.SizeOf(typeof(OsVersionInfo)) };
+            if (RtlGetVersion(ref v) == 0) return v.Major;
+        } catch { }
+        return 10;   // can't tell: let setup try rather than refuse a PC that may be fine
+    }
     const int PF_AVX2_INSTRUCTIONS_AVAILABLE = 40;
 
     static string PcProblem()
     {
         if (!Environment.Is64BitOperatingSystem) return "This game needs 64-bit Windows 10 or 11.";
-        var v = Environment.OSVersion.Version;
-        if (v.Major < 10) return "This game needs Windows 10 or 11.";
+        // Environment.OSVersion reports Windows 8 (6.2) to programs without a Windows 10 manifest entry, so ask the kernel.
+        if (RealWindowsMajor() < 10) return "This game needs Windows 10 or 11.";
         bool avx2 = true;
         try { avx2 = IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE); } catch { }   // older Windows 10 builds don't know the flag: let setup try
         if (!avx2) return "This PC's processor doesn't support AVX2, which the game needs (most Intel and AMD processors from 2013-2015 onward have it).";

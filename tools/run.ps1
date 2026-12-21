@@ -44,7 +44,10 @@ if ($ownSdk -and $NoXmaFix) { $a += @('--xma_empty_ring_fix=false') }
 if ($ownSdk -and $NoXmaCarry) { $a += @('--xma_split_frame_carry=false') }
 "args: $($a -join ' ')" | Set-Content ($log + '.args.txt')
 Set-Location $Repo   # crash_trace.cpp writes logs\crash_*.txt relative to the working dir
-$p = Start-Process $exe -ArgumentList $a -WorkingDirectory $Repo -PassThru
+# Start-Process joins an argument list with plain spaces, so a path with a space in it (D:\SWS Recomp\...) reached the
+# game in pieces ("--game_data_root does not exist: D:\SWS"). Quote every argument that has a space.
+$argLine = ($a | ForEach-Object { if ("$_" -match '\s') { '"' + "$_".TrimEnd('\') + '"' } else { "$_" } }) -join ' '
+$p = Start-Process $exe -ArgumentList $argLine -WorkingDirectory $Repo -PassThru
 $p.WaitForExit()
 "exit code: $($p.ExitCode)" | Add-Content ($log + '.args.txt')
 # A crash on a function the recompiler never saw ("FATAL ... unregistered function at guest address X") is fixed by declaring X.

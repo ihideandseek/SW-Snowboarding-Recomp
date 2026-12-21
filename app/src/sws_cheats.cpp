@@ -134,7 +134,9 @@ std::atomic<uint32_t> g_false_items{0}, g_false_mountains{0}, g_false_requiremen
 std::atomic<uint32_t> g_rider_focus{0};          // the local rider's FocusComponent (learned in the sub_827E0B68 hook)
 std::atomic<uint32_t> g_focus_syncs{0};
 std::atomic<bool> g_no_oob{false}, g_no_death{false};
-std::atomic<bool> g_vsync{true}, g_mute{false};   // live SDK settings (rex::cvar), re-applied at start
+std::atomic<bool> g_vsync{true}, g_mute{false}, g_mute_bg{false}, g_letterbox{true}, g_mnk_mouse{false};   // live SDK settings
+std::atomic<int> g_mnk_sens{2};                   // index into kMouseSens
+constexpr double kMouseSens[] = {0.5, 0.75, 1.0, 1.5, 2.0, 3.0};
 std::atomic<int> g_shader_overlay{1};             // shader building indicator: 0 off, 1 while building, 2 always
 std::atomic<int> g_hud{0};                        // power-controls overlay: 0 off, 1 top left, 2 top right, 3 bottom left, 4 bottom right
 std::atomic<uint32_t> g_oob_seen{0}, g_oob_blocked{0}, g_death_seen{0}, g_death_blocked{0};
@@ -755,7 +757,8 @@ struct Setting { const char* key; std::atomic<bool>* flag; };
 const Setting kSettings[] = {{"keep_powers", &g_keep_powers}, {"full_focus", &g_full_focus}, {"pass_items", &g_pass_items},
                              {"pass_mountains", &g_pass_mountains}, {"pass_requirements", &g_pass_requirements},
                              {"no_oob", &g_no_oob}, {"no_death", &g_no_death}, {"boost_hold", &g_boost_hold},
-                             {"vsync", &g_vsync}, {"mute", &g_mute}};
+                             {"vsync", &g_vsync}, {"mute", &g_mute}, {"mute_bg", &g_mute_bg}, {"letterbox", &g_letterbox},
+                             {"mnk_mouse", &g_mnk_mouse}};
 std::string SettingsPath() {
   char exe[MAX_PATH] = {}; GetModuleFileNameA(nullptr, exe, MAX_PATH);
   std::string p = exe; const size_t cut = p.find_last_of("\\/");
@@ -772,6 +775,7 @@ void SettingsLoad() {
     if (k == "riders") { g_riders = (v >= 1 && v <= 3) ? v : 1; ++n; continue; }
     if (k == "push") { g_push_power = (v >= 0 && v <= 2) ? v : 0; ++n; continue; }
     if (k == "shaders") { g_shader_overlay = (v >= 0 && v <= 2) ? v : 1; ++n; continue; }
+    if (k == "mnk_sens") { g_mnk_sens = (v >= 0 && v < int(std::size(kMouseSens))) ? v : 2; ++n; continue; }
     for (const auto& s : kSettings) if (k == s.key) { *s.flag = v != 0; ++n; }
   }
   if (n) REXLOG_INFO("sws cheats: {} settings loaded from {}", n, SettingsPath());
@@ -785,6 +789,7 @@ void SettingsSave() {
   f << "riders=" << g_riders.load() << '\n';
   f << "push=" << g_push_power.load() << '\n';
   f << "shaders=" << g_shader_overlay.load() << '\n';
+  f << "mnk_sens=" << g_mnk_sens.load() << '\n';
 }
 bool Foreground() { DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &pid); return pid == GetCurrentProcessId(); }
 
@@ -979,15 +984,109 @@ std::string AaText() {
 std::string IniOnOff(const char* key) { return IniGet(key, "0") == "1" ? "ON" : "off"; }
 
 // ---- live SDK settings (rex::cvar), kept in sws_cheats.cfg and re-applied at start ----
+// Muted is "mute all", or "mute in the background" while another window is in front; Menu::OnDraw re-checks it.
+bool WantMuted() { return g_mute.load() || (g_mute_bg.load() && !Foreground()); }
+std::atomic<int> g_muted_now{-1};   // what audio_mute was last set to (-1: not yet)
+void ApplyMute() {
+  const int want = WantMuted() ? 1 : 0;
+  if (g_muted_now.exchange(want) != want) rex::cvar::SetFlagByName("audio_mute", want ? "true" : "false");
+}
 void ApplyLive() {
   rex::cvar::SetFlagByName("vsync", g_vsync.load() ? "true" : "false");
-  rex::cvar::SetFlagByName("audio_mute", g_mute.load() ? "true" : "false");
+  rex::cvar::SetFlagByName("present_letterbox", g_letterbox.load() ? "true" : "false");
+  rex::cvar::SetFlagByName("mnk_mouse", g_mnk_mouse.load() ? "true" : "false");
+  rex::cvar::SetFlagByName("mnk_sensitivity", std::to_string(kMouseSens[g_mnk_sens.load() % int(std::size(kMouseSens))]));
+  g_muted_now = -1;
+  ApplyMute();
+}
+
+// Opens a folder in Explorer (behind the game window).
+std::string ParentDir(const std::string& p) { const size_t c = p.find_last_of("\\/"); return c == std::string::npos ? std::string() : p.substr(0, c); }
+void OpenFolder(const std::string& dir) {
+  if (dir.empty() || GetFileAttributesA(dir.c_str()) == INVALID_FILE_ATTRIBUTES) { REXLOG_WARN("sws: folder not found: '{}'", dir); return; }
+  const std::string cmd = "explorer.exe \"" + dir + "\"";
+  WinExec(cmd.c_str(), SW_SHOWNORMAL);
+}
+std::string UpscaleText() {
+  const std::string u = IniGet("upscale", "bilinear");
+  return u == "cas" ? "AMD CAS" : u == "fsr" ? "AMD FSR" : "Standard";
+}
+std::string AnisoText() {
+  const std::string a = IniGet("aniso", "5");
+  return a == "4" ? "8x" : a == "3" ? "4x" : a == "0" ? "off" : "16x";
+}
+std::string MouseSensText() {
+  char b[32]; std::snprintf(b, sizeof(b), "%.2gx", kMouseSens[g_mnk_sens.load() % int(std::size(kMouseSens))]); return b;
 }
 
 class Menu final : public rex::ui::ImGuiDialog {
  public:
   explicit Menu(rex::ui::ImGuiDrawer* d) : ImGuiDialog(d) {
     const char* next = " Takes effect the next time you start the game from SWS-Setup.exe or its desktop shortcut.";
+    // Game settings first, cheats last.
+    tabs_.push_back({"GAME", {
+      {"PLAY", nullptr, nullptr, ""},
+      {"Base game +", [] { IniSet("unlock", IniGet("unlock", "0") == "1" ? "0" : "1"); }, [] { return IniOnOff("unlock"); },
+       std::string("Everything unlocked and kept unlocked: every item in the shops, all focus powers, money topped up "
+                   "to $1,234,567, and every unlock, mountain and requirement check passes. On the Target disc this opens "
+                   "the Target mountain (through Alaska). Shop items still have to be bought. Skips the game's normal "
+                   "progression.") + next},
+      {"FOLDERS", nullptr, nullptr, ""},
+      {"Open the saves folder", [] { OpenFolder(rex::cvar::GetFlagByName("user_data_root")); }, nullptr,
+       "Opens the folder with your saves and profile in Windows Explorer (behind the game). Copy it to back up your "
+       "progress."},
+      {"Open the logs folder", [] { OpenFolder(ParentDir(rex::cvar::GetFlagByName("log_file"))); }, nullptr,
+       "Opens the folder with the game's logs in Windows Explorer (behind the game). The newest run_*.log is the one "
+       "to send when something goes wrong."},
+      {"GAME", nullptr, nullptr, ""},
+      {"Quit the game", [] { QuitGame(); }, nullptr,
+       "Closes the game. These settings are saved; save your progress in the game first."},
+    }});
+    tabs_.push_back({"VIDEO", {
+      {"PICTURE", nullptr, nullptr, ""},
+      {"Resolution", [] { IniCycle("picture", {"sharp", "ultra", "fast"}); }, PictureText,
+       std::string("Sharp renders 1440p (4x the console's pixels). Ultra renders 4K (9x), for fast graphics cards. Fast is "
+                   "the console's 720p, for slower ones.") + next},
+      {"Edge smoothing", [] { IniCycle("aa", {"fxaa", "fxaa_extreme", "none"}); }, AaText,
+       std::string("Smooths jagged edges on the final picture. FXAA extreme smooths more but softens the image a little.") + next},
+      {"Sharpening filter", [] { IniCycle("upscale", {"bilinear", "cas", "fsr"}); }, UpscaleText,
+       std::string("How the finished picture is fitted to your screen. Standard is plain scaling. AMD CAS sharpens it. "
+                   "AMD FSR upscales with sharpening, which helps most when the resolution is lower than your screen's.") + next},
+      {"Texture sharpness", [] { IniCycle("aniso", {"5", "4", "3", "0"}); }, AnisoText,
+       std::string("Anisotropic filtering: keeps slopes and the snow sharp into the distance. 16x looks best; lower it only "
+                   "on a slow graphics card.") + next},
+      {"DISPLAY", nullptr, nullptr, ""},
+      {"V-sync", [] { g_vsync = !g_vsync; ApplyLive(); }, [] { return OnOff(g_vsync); },
+       "Waits for your screen's refresh, so the picture doesn't tear. Takes effect immediately. Turning it off can "
+       "make the game run unevenly."},
+      {"Keep the 16:9 shape", [] { g_letterbox = !g_letterbox; ApplyLive(); }, [] { return OnOff(g_letterbox); },
+       "On: the picture keeps the game's 16:9 shape, with black bars on screens of another shape. Off: it is stretched "
+       "to fill the window. Takes effect immediately."},
+      {"ON SCREEN", nullptr, nullptr, ""},
+      {"Shader building indicator", [] { g_shader_overlay = (g_shader_overlay.load() + 1) % 3; }, ShaderOverlayText,
+       "Off / while building / always. A banner in the bottom-left corner while the game builds new graphics shaders "
+       "(they are kept for next time, so this happens less and less)."},
+    }});
+    tabs_.push_back({"AUDIO", {
+      {"SOUND", nullptr, nullptr, ""},
+      {"Mute all sound", [] { g_mute = !g_mute; ApplyLive(); }, [] { return OnOff(g_mute); },
+       "Silences the game. Takes effect immediately. For music and effects volume, use the game's own audio options."},
+      {"Mute when in the background", [] { g_mute_bg = !g_mute_bg; ApplyLive(); }, [] { return OnOff(g_mute_bg); },
+       "Silences the game while another window is in front, and brings the sound back when you return to it."},
+    }});
+    tabs_.push_back({"CONTROLS", {
+      {"KEYBOARD AND MOUSE", nullptr, nullptr, ""},
+      {"Keyboard and mouse as the controller", [] { IniSet("mnk", IniGet("mnk", "0") == "1" ? "0" : "1"); }, [] { return IniOnOff("mnk"); },
+       std::string("Plays with keyboard and mouse in place of a controller.") + next},
+      {"Mouse moves the camera", [] { g_mnk_mouse = !g_mnk_mouse; ApplyLive(); }, [] { return OnOff(g_mnk_mouse); },
+       "With keyboard and mouse: the mouse works as the right stick (camera). Off: the right stick comes from keys only. "
+       "Takes effect immediately."},
+      {"Mouse sensitivity", [] { g_mnk_sens = (g_mnk_sens.load() + 1) % int(std::size(kMouseSens)); ApplyLive(); }, MouseSensText,
+       "How far the camera turns for a mouse movement. Takes effect immediately."},
+      {"ON SCREEN", nullptr, nullptr, ""},
+      {"Power controls on screen", [] { g_hud = (g_hud.load() + 1) % 5; }, HudText,
+       "Shows the focus-power buttons in a corner of the screen. Use again to move it to another corner, or turn it off."},
+    }});
     tabs_.push_back({"CHEATS", {
       {"EVERYTHING", nullptr, nullptr, ""},
       {"Unlock everything", [] { UnlockEverything(); }, nullptr,
@@ -1033,47 +1132,10 @@ class Menu final : public rex::ui::ImGuiDialog {
        "Whenever the game asks whether a challenge or story requirement is met, the answer is yes. Together with the "
        "other checks this opened the Target mountain. May skip progression: use a save you don't mind changing."},
     }});
-    tabs_.push_back({"VIDEO", {
-      {"PICTURE", nullptr, nullptr, ""},
-      {"Resolution", [] { IniCycle("picture", {"sharp", "ultra", "fast"}); }, PictureText,
-       std::string("Sharp renders 1440p (4x the console's pixels). Ultra renders 4K (9x), for fast graphics cards. Fast is "
-                   "the console's 720p, for slower ones.") + next},
-      {"Edge smoothing", [] { IniCycle("aa", {"fxaa", "fxaa_extreme", "none"}); }, AaText,
-       std::string("Smooths jagged edges on the final picture. FXAA extreme smooths more but softens the image a little.") + next},
-      {"V-sync", [] { g_vsync = !g_vsync; ApplyLive(); SettingsSave(); }, [] { return OnOff(g_vsync); },
-       "Waits for your screen's refresh, so the picture doesn't tear. Takes effect immediately. Turning it off can "
-       "make the game run unevenly."},
-      {"ON SCREEN", nullptr, nullptr, ""},
-      {"Shader building indicator", [] { g_shader_overlay = (g_shader_overlay.load() + 1) % 3; }, ShaderOverlayText,
-       "Off / while building / always. A banner in the bottom-left corner while the game builds new graphics shaders "
-       "(they are kept for next time, so this happens less and less)."},
-    }});
-    tabs_.push_back({"AUDIO", {
-      {"SOUND", nullptr, nullptr, ""},
-      {"Mute all sound", [] { g_mute = !g_mute; ApplyLive(); SettingsSave(); }, [] { return OnOff(g_mute); },
-       "Silences the game. Takes effect immediately. For music and effects volume, use the game's own audio options."},
-    }});
-    tabs_.push_back({"CONTROLS", {
-      {"INPUT", nullptr, nullptr, ""},
-      {"Keyboard and mouse as the controller", [] { IniSet("mnk", IniGet("mnk", "0") == "1" ? "0" : "1"); }, [] { return IniOnOff("mnk"); },
-       std::string("Plays with keyboard and mouse in place of a controller.") + next},
-      {"Power controls on screen", [] { g_hud = (g_hud.load() + 1) % 5; }, HudText,
-       "Shows the focus-power buttons in a corner of the screen. Use again to move it to another corner, or turn it off."},
-    }});
-    tabs_.push_back({"GAME", {
-      {"PLAY", nullptr, nullptr, ""},
-      {"Base game +", [] { IniSet("unlock", IniGet("unlock", "0") == "1" ? "0" : "1"); }, [] { return IniOnOff("unlock"); },
-       std::string("Everything unlocked on every start: boards, gear, focus powers and money, and every unlock, mountain "
-                   "and requirement check passes (on the Target disc this opens the Target mountain). Skips the game's "
-                   "normal progression.") + next},
-      {"GAME", nullptr, nullptr, ""},
-      {"Quit the game", [] { QuitGame(); }, nullptr,
-       "Closes the game. These settings are saved; save your progress in the game first."},
-    }});
     // Developer runs only (tools\run.ps1): this item stops every thread for a moment to read its stack.
     if (g_dev_log) {
-      tabs_[0].items.push_back({"DIAGNOSTICS", nullptr, nullptr, ""});
-      tabs_[0].items.push_back({"Mark: the music just stopped", [] { REXLOG_INFO("sws MARK music-stopped t={:.1f}", SwsNow()); SwsXmaSnapshot("mark"); BsDumpThreads("music"); }, nullptr,
+      tabs_.back().items.push_back({"DIAGNOSTICS", nullptr, nullptr, ""});
+      tabs_.back().items.push_back({"Mark: the music just stopped", [] { REXLOG_INFO("sws MARK music-stopped t={:.1f}", SwsNow()); SwsXmaSnapshot("mark"); BsDumpThreads("music"); }, nullptr,
                                 "Writes a marker and every thread's stack to the log."});
     }
     sel_.assign(tabs_.size(), 0);
@@ -1106,6 +1168,7 @@ class Menu final : public rex::ui::ImGuiDialog {
     if (pressed & kR3) { r3_t_ = SwsNow(); r3_alone_ = !(now & kL3); }
     if (now & kL3) r3_alone_ = false;
     if (!open && g_push_power.load() && (k_push || ((released & kR3) && r3_alone_ && SwsNow() - r3_t_ < 0.4))) g_push_req = SwsNow();
+    ApplyMute();
     DrawHud();
     DrawShaderIndicator();
     if (!open) return;

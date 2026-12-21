@@ -1,7 +1,7 @@
 # Shaun White Snowboarding recomp launcher. Each run writes logs\run_*.log (the newest one is the one to read after a problem).
 #   -Scale 1..4      internal render scale. Default 2 = 2560x1440 (1 = the console's 1280x720; use it if the picture
 #                    breaks or the frame rate drops)                -Profile x   use run\userdata_x (experiments)
-#   -Aa fxaa|fxaa_extreme|none   edge smoothing on the final image (default fxaa). Textures always get 16x anisotropic.
+#   -Aa fxaa|fxaa_extreme|none   edge smoothing on the final image (default fxaa).
 #   -Readback none|fast|some|full   copy render-to-texture results back to guest memory. Try 'full' if the world is
 #                    black while UI draws (TFU2 needed it: CPU-read exposure). Default none.
 #   -Rov             exact render-target emulation in the pixel shader (slower). SR2 needed it for a black world.
@@ -17,10 +17,13 @@
 #   -NoDareFix       turn the third music fix off (the game's stream feed throttle is written off when it can never clear)
 #   -UserData <dir>  keep saves and settings in this folder instead of run\userdata (the launcher package uses it)
 #   -Extra ...       extra switches passed straight to the game
+#   -Upscale x       final picture filter: bilinear (default), cas (AMD sharpening) or fsr (AMD FidelityFX upscaling)
+#   -Aniso 0..5      texture filtering: 0 off, 3 = 4x, 4 = 8x, 5 = 16x anisotropic (default)
 #   -Cheat list      cheats applied on every start, as SWS_CHEAT: money,unlock,powers,items,mtn,req is Base game + (unlock everything)
 #                    (a SWS_CHEAT already set by Play.cmd is kept)
 param([int]$Scale = 2, [ValidateSet('none','fxaa','fxaa_extreme')][string]$Aa = 'fxaa', [string]$Profile = '', [ValidateSet('none','fast','some','full')][string]$Readback = 'none',
-      [switch]$Rov, [switch]$NoRptr, [switch]$Mnk, [switch]$GpuDebug, [switch]$Diag, [switch]$NoXmaDiag, [switch]$AudioDiag, [switch]$NoXmaFix, [switch]$NoXmaCarry, [switch]$NoDareFix, [string]$UserData = '', [string[]]$Extra = @(), [string]$Cheat = '')
+      [switch]$Rov, [switch]$NoRptr, [switch]$Mnk, [switch]$GpuDebug, [switch]$Diag, [switch]$NoXmaDiag, [switch]$AudioDiag, [switch]$NoXmaFix, [switch]$NoXmaCarry, [switch]$NoDareFix, [string]$UserData = '', [string[]]$Extra = @(), [string]$Cheat = '',
+      [ValidateSet('bilinear','cas','fsr')][string]$Upscale = 'bilinear', [ValidateRange(0,5)][int]$Aniso = 5)
 $Repo = Split-Path -Parent $PSScriptRoot
 $t    = Get-Date -Format 'yyyyMMdd_HHmmss'
 $exe  = Join-Path $Repo 'app\out\build\win-amd64-relwithdebinfo\sws.exe'
@@ -28,7 +31,8 @@ $log  = Join-Path $Repo "logs\run_$t.log"
 $udr  = if ($UserData) { $UserData.TrimEnd('\', '/') } else { Join-Path $Repo ('run\userdata' + $(if ($Profile) { "_$Profile" } else { '' })) }
 New-Item -ItemType Directory -Force $udr, (Join-Path $Repo 'logs') | Out-Null
 $a = @('--gpu_plugin','xenos','--game_data_root',(Join-Path $Repo 'game'),'--log_file',$log,'--log_flush_interval','1',
-       "--resolution_scale=$Scale", '--anisotropic_override=5', '--user_data_root', $udr) + $Extra
+       "--resolution_scale=$Scale", "--anisotropic_override=$Aniso", '--user_data_root', $udr) + $Extra
+if ($Upscale -ne 'bilinear') { $a += @("--present_effect=$Upscale") }
 if ($Aa -ne 'none') { $a += @("--swap_post_effect=$Aa") }   # anti-aliasing on the final image (same switch the TFU2 recomp uses)
 if (-not $NoRptr) { $a += @('--rptr_writeback_per_packet=true') }   # SDK cvar from tools\Patch-SdkRptr.ps1
 if ($Readback -ne 'none') { $a += @("--readback_resolve=$Readback", '--d3d12_readback_resolve=true') }

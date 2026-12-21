@@ -238,6 +238,8 @@ class SetupForm : Form
         if (kv.TryGetValue("mnk", out v) && v == "1") mnkCheck.Checked = true;
         if (kv.TryGetValue("unlock", out v) && v == "1") unlockCheck.Checked = true;
         if (kv.TryGetValue("aa", out v) && (v == "fxaa" || v == "fxaa_extreme" || v == "none")) aaSetting = v;
+        if (kv.TryGetValue("upscale", out v) && (v == "bilinear" || v == "cas" || v == "fsr")) upscaleSetting = v;
+        if (kv.TryGetValue("aniso", out v) && v.Length == 1 && v[0] >= '0' && v[0] <= '5') anisoSetting = v;
     }
 
     void ReloadPlaySettings()
@@ -249,6 +251,8 @@ class SetupForm : Form
         if (kv.TryGetValue("mnk", out v)) mnkCheck.Checked = v == "1";
         if (kv.TryGetValue("unlock", out v)) unlockCheck.Checked = v == "1";
         if (kv.TryGetValue("aa", out v) && (v == "fxaa" || v == "fxaa_extreme" || v == "none")) aaSetting = v;
+        if (kv.TryGetValue("upscale", out v) && (v == "bilinear" || v == "cas" || v == "fsr")) upscaleSetting = v;
+        if (kv.TryGetValue("aniso", out v) && v.Length == 1 && v[0] >= '0' && v[0] <= '5') anisoSetting = v;
     }
 
     void SaveSettings()
@@ -256,7 +260,7 @@ class SetupForm : Form
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(settingsFile));
             File.WriteAllLines(settingsFile, new[] { "dir=" + dirBox.Text.Trim(), "iso=" + isoBox.Text.Trim(),
-                "picture=" + Preset, "tools=" + (toolsCheck.Checked ? "1" : "0"), "mnk=" + (mnkCheck.Checked ? "1" : "0"), "unlock=" + (unlockCheck.Checked ? "1" : "0"), "aa=" + aaSetting });
+                "picture=" + Preset, "tools=" + (toolsCheck.Checked ? "1" : "0"), "mnk=" + (mnkCheck.Checked ? "1" : "0"), "unlock=" + (unlockCheck.Checked ? "1" : "0"), "aa=" + aaSetting, "upscale=" + upscaleSetting, "aniso=" + anisoSetting });
         } catch { }
     }
 
@@ -536,6 +540,7 @@ class SetupForm : Form
         args.Append(" -UserData ").Append(Quote(Path.Combine(dir, "userdata")));
         if (mnkCheck.Checked) args.Append(" -Mnk");
         args.Append(" -Aa ").Append(aaSetting);
+        args.Append(" -Upscale ").Append(upscaleSetting).Append(" -Aniso ").Append(anisoSetting);
         if (unlockCheck.Checked) args.Append(" -Cheat money,unlock,powers,items,mtn,req");   // the cheat menu's 'unlock everything', on every start
         try {
             Process.Start(new ProcessStartInfo("powershell.exe", args.ToString()) {

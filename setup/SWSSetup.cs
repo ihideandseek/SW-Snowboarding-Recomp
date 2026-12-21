@@ -123,7 +123,7 @@ class SetupForm : Form
         pictureRow.Controls.Add(pictureBox); pictureRow.Controls.Add(mnkCheck);
         body.Controls.Add(pictureRow, 0, row); body.SetColumnSpan(pictureRow, 3);
         row++;
-        Style(unlockCheck, "Unlock everything: all boards, gear and focus powers, plus money (applied every time the game starts)");
+        Style(unlockCheck, "Base game +  (everything unlocked: all boards, gear and focus powers, plus money, on every start)");
         unlockCheck.Margin = new Padding(0, S(8), 0, 0);
         body.Controls.Add(unlockCheck, 0, row); body.SetColumnSpan(unlockCheck, 3);
         row++;
@@ -458,7 +458,14 @@ class SetupForm : Form
             if (shortcutCheck.Checked) CreateShortcut(dir);
             RefreshState();
             AcceptButton = playBtn;
-            if (MessageBox.Show(this, "The game is built. Play now?", AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes) Play();
+            using (var pick = new ModeDialog(unlockCheck.Checked))
+            {
+                var r = pick.ShowDialog(this);
+                if (r == DialogResult.Cancel) return;
+                unlockCheck.Checked = pick.PlusChosen;
+                SaveSettings();
+                Play();
+            }
             return;
         }
         string why = lastError ?? ("Setup stopped (code " + code + ").");
@@ -933,5 +940,39 @@ class SnowProgress : Control
         using (var p = Theme.Brush(track, 9)) using (var b = new SolidBrush(Theme.Ink)) g.FillPath(b, p);
         g.Restore(state);
         using (var edge = new SolidBrush(Theme.PadA)) g.FillRectangle(edge, Math.Max(0, w - 4), track.Height * 0.2f, 4, track.Height * 0.6f);
+    }
+}
+
+
+// After a build: "How do you want to play?" Base game (normal progression) or Base game + (everything unlocked on
+// every start). Same look as the main window; the choice can be changed later with the Base game + tick.
+class ModeDialog : Form
+{
+    public bool PlusChosen { get; private set; }
+
+    static int S(int px) { try { using (var g = Graphics.FromHwnd(IntPtr.Zero)) return (int)Math.Round(px * Math.Max(1f, g.DpiX / 96f)); } catch { return px; } }
+
+    public ModeDialog(bool plusNow)
+    {
+        Text = SetupForm.AppTitle;
+        FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
+        BackColor = Theme.Paper; ForeColor = Theme.Ink; Font = new Font("Segoe UI", 10f);
+        AutoScaleMode = AutoScaleMode.None;
+        ClientSize = new Size(S(620), S(330));
+
+        var title = new Label { Text = "HOW DO YOU WANT TO PLAY?", Font = new Font(Theme.Display, 22f), AutoSize = true, Location = new Point(S(28), S(20)), BackColor = Theme.Paper };
+        var basic = new Label { AutoSize = false, Location = new Point(S(30), S(80)), Size = new Size(S(560), S(48)), BackColor = Theme.Paper,
+            Text = "BASE GAME - the normal game: earn money, unlock boards and gear, and work your way up." };
+        var plus = new Label { AutoSize = false, Location = new Point(S(30), S(132)), Size = new Size(S(560), S(70)), BackColor = Theme.Paper,
+            Text = "BASE GAME + - everything unlocked from the start: all boards, gear and focus powers, and money. " +
+                   "(The Target-exclusive mountain and gear aren't available yet.) You can switch later with the Base game + tick." };
+        var a = new FlatButton { Text = "BASE GAME", Badge = "A", Kind = FlatButton.Style.Accent, Size = new Size(S(240), S(54)), Location = new Point(S(30), S(232)) };
+        var y = new FlatButton { Text = "BASE GAME +", Badge = "Y", Kind = FlatButton.Style.Primary, Size = new Size(S(260), S(54)), Location = new Point(S(330), S(232)) };
+        a.Click += (o, e) => { PlusChosen = false; DialogResult = DialogResult.OK; };
+        y.Click += (o, e) => { PlusChosen = true; DialogResult = DialogResult.OK; };
+        Controls.AddRange(new Control[] { title, basic, plus, a, y });
+        AcceptButton = plusNow ? y : a;
+        CancelButton = null;
     }
 }

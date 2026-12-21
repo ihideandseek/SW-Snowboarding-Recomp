@@ -56,6 +56,9 @@ class SetupForm : Form
     readonly TextBox dirBox = new TextBox();
     readonly CheckBox toolsCheck = new CheckBox();
     readonly CheckBox shortcutCheck = new CheckBox();
+    readonly CheckBox mnkCheck = new CheckBox();
+    readonly Button savesBtn = new Button();
+    readonly Button logsBtn = new Button();
     readonly ComboBox pictureBox = new ComboBox();
     readonly ProgressBar bar = new ProgressBar();
     readonly Label status = new Label();
@@ -105,6 +108,9 @@ class SetupForm : Form
         pictureBox.Width = 300;
         pictureBox.Anchor = AnchorStyles.Left;
         root.Controls.Add(pictureBox, 1, 4);
+        mnkCheck.Text = "Keyboard and mouse as the controller";
+        mnkCheck.AutoSize = true; mnkCheck.Anchor = AnchorStyles.Left;
+        root.Controls.Add(mnkCheck, 2, 4);
 
         toolsCheck.Text = "Install Microsoft's C++ build tools and LLVM if they are missing (one administrator prompt)";
         toolsCheck.AutoSize = true; toolsCheck.Margin = new Padding(0, 10, 0, 0);
@@ -135,11 +141,14 @@ class SetupForm : Form
         root.Controls.Add(log, 0, 11); root.SetColumnSpan(log, 3);
 
         var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 10, 0, 0) };
-        foreach (var b in new[] { playBtn, installBtn, folderBtn }) { b.AutoSize = true; b.MinimumSize = new Size(110, 32); b.Padding = new Padding(8, 0, 8, 0); }
+        foreach (var b in new[] { playBtn, installBtn, folderBtn, savesBtn, logsBtn }) { b.AutoSize = true; b.MinimumSize = new Size(110, 32); b.Padding = new Padding(8, 0, 8, 0); }
         playBtn.Text = "Play"; playBtn.Click += (s, e) => Play();
         installBtn.Text = "Install"; installBtn.Click += (s, e) => { if (proc != null) Cancel(); else Install(); };
         folderBtn.Text = "Open folder"; folderBtn.Click += (s, e) => { if (Directory.Exists(dirBox.Text)) Process.Start("explorer.exe", Quote(dirBox.Text)); };
+        savesBtn.Text = "Saves"; savesBtn.Click += (s, e) => OpenSub("userdata");
+        logsBtn.Text = "Logs"; logsBtn.Click += (s, e) => OpenSub(Path.Combine("src", "logs"));
         buttons.Controls.Add(playBtn); buttons.Controls.Add(installBtn); buttons.Controls.Add(folderBtn);
+        buttons.Controls.Add(logsBtn); buttons.Controls.Add(savesBtn);
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.Controls.Add(buttons, 0, 12); root.SetColumnSpan(buttons, 3);
         AcceptButton = installBtn;
@@ -176,6 +185,7 @@ class SetupForm : Form
         else isoBox.Text = FindIso() ?? "";
         if (kv.TryGetValue("picture", out v) && v == "fast") pictureBox.SelectedIndex = 1;
         if (kv.TryGetValue("tools", out v) && v == "1") toolsCheck.Checked = true;
+        if (kv.TryGetValue("mnk", out v) && v == "1") mnkCheck.Checked = true;
     }
 
     void SaveSettings()
@@ -183,7 +193,7 @@ class SetupForm : Form
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(settingsFile));
             File.WriteAllLines(settingsFile, new[] { "dir=" + dirBox.Text.Trim(), "iso=" + isoBox.Text.Trim(),
-                "picture=" + Preset, "tools=" + (toolsCheck.Checked ? "1" : "0") });
+                "picture=" + Preset, "tools=" + (toolsCheck.Checked ? "1" : "0"), "mnk=" + (mnkCheck.Checked ? "1" : "0") });
         } catch { }
     }
 
@@ -210,6 +220,8 @@ class SetupForm : Form
     {
         bool built = InstallDir.Length > 0 && IsBuilt(InstallDir);
         playBtn.Enabled = built && proc == null;
+        savesBtn.Enabled = InstallDir.Length > 0 && Directory.Exists(Path.Combine(InstallDir, "userdata"));
+        logsBtn.Enabled = InstallDir.Length > 0 && Directory.Exists(Path.Combine(InstallDir, "src", "logs"));
         if (proc == null) installBtn.Text = built ? "Rebuild / update" : "Install";
         if (built && proc == null && bar.Value == 0) { status.Text = "Installed. Press Play."; AcceptButton = playBtn; }
     }
@@ -240,6 +252,8 @@ class SetupForm : Form
         if (dir.Length == 0) { Warn("Pick an install folder."); return; }
         if (dir.IndexOf('"') >= 0 || dir.IndexOf('\'') >= 0) { Warn("The install folder's name must not contain quote marks."); return; }
         if (!built && !File.Exists(iso)) { Warn("Pick your disc image (.iso) first."); return; }
+        string pcProblem = PcProblem();
+        if (pcProblem != null) { MessageBox.Show(this, pcProblem, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
         if (iso.Length > 0 && !File.Exists(iso)) { Warn("The disc image was not found:\n" + iso); return; }
         try {
             var root = Path.GetPathRoot(Path.GetFullPath(dir));
@@ -409,19 +423,50 @@ class SetupForm : Form
     // ---------- play ----------
     public string PlayDirect()
     {
-        if (!IsBuilt(InstallDir)) return "The game is not installed yet. Press Install first.";
+        string dir = InstallDir;
+        if (!IsBuilt(dir)) return "The game is not installed yet. Press Install first.";
+        string run = Path.Combine(dir, "src", "tools", "run.ps1");
+        if (!File.Exists(run)) return "The game's files are incomplete (src\\tools\\run.ps1 is missing). Press Rebuild / update.";
+        // The same switches Play.cmd passes (picture scale, music diagnostics off, saves beside the install), plus the
+        // keyboard option, which Play.cmd has no argument for.
+        var args = new StringBuilder("-NoProfile -ExecutionPolicy Bypass -File ").Append(Quote(run));
+        args.Append(" -Scale ").Append(Preset == "fast" ? "1" : "2").Append(" -NoXmaDiag");
+        args.Append(" -UserData ").Append(Quote(Path.Combine(dir, "userdata")));
+        if (mnkCheck.Checked) args.Append(" -Mnk");
         try {
-            Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + Quote(Path.Combine(InstallDir, "Play.cmd")) + " " + Preset + "\"") {
-                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = InstallDir });
+            Process.Start(new ProcessStartInfo("powershell.exe", args.ToString()) {
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.Combine(dir, "src") });
             return null;
         } catch (Exception e) { return "The game could not be started: " + e.Message; }
+    }
+
+    // Problems that stop the game from running on this PC at all, found before a long build.
+    [DllImport("kernel32.dll")] static extern bool IsProcessorFeaturePresent(int feature);
+    const int PF_AVX2_INSTRUCTIONS_AVAILABLE = 40;
+
+    static string PcProblem()
+    {
+        if (!Environment.Is64BitOperatingSystem) return "This game needs 64-bit Windows 10 or 11.";
+        var v = Environment.OSVersion.Version;
+        if (v.Major < 10) return "This game needs Windows 10 or 11.";
+        bool avx2 = true;
+        try { avx2 = IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE); } catch { }   // older Windows 10 builds don't know the flag: let setup try
+        if (!avx2) return "This PC's processor doesn't support AVX2, which the game needs (most Intel and AMD processors from 2013-2015 onward have it).";
+        return null;
+    }
+
+    void OpenSub(string sub)
+    {
+        string d = Path.Combine(InstallDir, sub);
+        if (Directory.Exists(d)) Process.Start("explorer.exe", Quote(d));
     }
 
     void Play()
     {
         SaveSettings();
         string err = PlayDirect();
-        if (err != null) Warn(err); else status.Text = "Starting the game...";
+        if (err != null) Warn(err); else status.Text = "Starting the game... (it opens in its own window)";
+        RefreshState();
     }
 
     void CreateShortcut(string dir)
@@ -449,7 +494,7 @@ class SetupForm : Form
     {
         installBtn.Text = busy ? "Cancel" : (IsBuilt(InstallDir) ? "Rebuild / update" : "Install");
         playBtn.Enabled = !busy && IsBuilt(InstallDir);
-        foreach (Control c in new Control[] { isoBox, dirBox, toolsCheck, pictureBox }) c.Enabled = !busy;
+        foreach (Control c in new Control[] { isoBox, dirBox, toolsCheck, pictureBox, mnkCheck }) c.Enabled = !busy;
         UseWaitCursor = false;
     }
 

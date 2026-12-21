@@ -19,7 +19,7 @@
 #   -Extra ...       extra switches passed straight to the game
 #   -Upscale x       final picture filter: bilinear (default), cas (AMD sharpening) or fsr (AMD FidelityFX upscaling)
 #   -Aniso 0..5      texture filtering: 0 off, 3 = 4x, 4 = 8x, 5 = 16x anisotropic (default)
-#   -Cheat list      cheats applied on every start, as SWS_CHEAT: money,unlock,powers,items,mtn,req is Base game + (unlock everything)
+#   -Cheat list      cheats applied on every start, as SWS_CHEAT: money,respect,unlock,powers,items,mtn,req is Base game + (unlock everything)
 #                    (a SWS_CHEAT already set by Play.cmd is kept)
 param([int]$Scale = 2, [ValidateSet('none','fxaa','fxaa_extreme')][string]$Aa = 'fxaa', [string]$Profile = '', [ValidateSet('none','fast','some','full')][string]$Readback = 'none',
       [switch]$Rov, [switch]$NoRptr, [switch]$Mnk, [switch]$GpuDebug, [switch]$Diag, [switch]$NoXmaDiag, [switch]$AudioDiag, [switch]$NoXmaFix, [switch]$NoXmaCarry, [switch]$NoDareFix, [string]$UserData = '', [string[]]$Extra = @(), [string]$Cheat = '',

@@ -543,7 +543,7 @@ class SetupForm : Form
         if (mnkCheck.Checked) args.Append(" -Mnk");
         args.Append(" -Aa ").Append(aaSetting);
         args.Append(" -Upscale ").Append(upscaleSetting).Append(" -Aniso ").Append(anisoSetting);
-        if (unlockCheck.Checked) args.Append(" -Cheat money,unlock,powers,items,mtn,req");   // the cheat menu's 'unlock everything', on every start
+        if (unlockCheck.Checked) args.Append(" -Cheat money,respect,unlock,powers,items,mtn,req");   // the cheat menu's 'unlock everything', on every start
         try {
             Process.Start(new ProcessStartInfo("powershell.exe", args.ToString()) {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.Combine(dir, "src") });

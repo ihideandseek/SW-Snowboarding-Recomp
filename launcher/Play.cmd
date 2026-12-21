@@ -9,7 +9,7 @@ if exist "%~dp0sws_src.txt" set "DEV=1"
 if not exist "%SRC%\Play.cmd" goto notbuilt
 :args
 if "%~1"=="" goto argsdone
-if /i "%~1"=="unlock" (set "SWS_CHEAT=money,unlock,powers,items,mtn,req") else set "SWS_PRESET=%~1"
+if /i "%~1"=="unlock" (set "SWS_CHEAT=money,respect,unlock,powers,items,mtn,req") else set "SWS_PRESET=%~1"
 shift
 goto args
 :argsdone

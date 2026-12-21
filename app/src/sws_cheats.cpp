@@ -196,6 +196,35 @@ bool MoneySet(float v) {
   return true;
 }
 
+// ---- respect ----
+// Total respect is a u32 at +0xC of the same SWGameplayManager (online respect +0x10). The game's award code
+// (sub_829A4A20 / the one around 829A37F8) does gm+0xC += n and pays money for it; the "total respect" achievement
+// (sub_828BB6B0) compares +0xC against its threshold. Per-mountain respect lives in four MapRespectData at +0x340.
+uint32_t RespectAddr(uint32_t* cur = nullptr) {
+  if (!MoneyAddr()) return 0;                       // same object; MoneyAddr checks it looks right
+  uint8_t* base = SwsBase();
+  const uint32_t a = Rd32(base, kProfilePtr) + 0xC, v = Rd32(base, a);
+  if (v > 2000000000u) return 0;                    // guard: not a respect count
+  if (cur) *cur = v;
+  return a;
+}
+std::string RespectText() {
+  uint32_t v = 0; char b[64];
+  if (!RespectAddr(&v)) return "not available yet (load into a mountain first)";
+  std::snprintf(b, sizeof(b), "%u", v);
+  std::string s = b;                                // thousands separators
+  for (int i = int(s.size()) - 3; i > 0; i -= 3) s.insert(size_t(i), ",");
+  return s;
+}
+bool RespectSet(uint32_t v) {
+  uint32_t cur = 0; const uint32_t a = RespectAddr(&cur);
+  if (!a) { REXLOG_WARN("sws cheats: respect not available"); return false; }
+  Wr32(SwsBase(), a, v);
+  REXLOG_INFO("sws cheats: respect {} -> {}", cur, v);
+  return true;
+}
+bool RespectAdd(uint32_t d) { uint32_t cur = 0; return RespectAddr(&cur) && RespectSet(cur + d); }
+
 // ---- locked items ----
 struct LockInfo { int slots = 0, locked = 0; bool ok = false; };
 LockInfo Locks(bool clear, bool log) {
@@ -834,12 +863,13 @@ std::string HudText() {
 }
 
 // ---- unattended: SWS_CHEAT / SWS_STATUS ----
-struct AutoCheat { bool money = false, unlock = false, powers = false, powers_done = false, any = false; double next = 0; int status_every = 0; double next_status = 0; };
+struct AutoCheat { bool respect = false, money = false, unlock = false, powers = false, powers_done = false, any = false; double next = 0; int status_every = 0; double next_status = 0; };
 AutoCheat g_auto;
 void AutoParse() {
   if (const char* s = std::getenv("SWS_CHEAT"); s && s[0]) {
     const std::string v = std::string(",") + s + ",";
     g_auto.money = v.find(",money,") != std::string::npos;
+    g_auto.respect = v.find(",respect,") != std::string::npos;
     g_auto.unlock = v.find(",unlock,") != std::string::npos;
     g_auto.powers = v.find(",powers,") != std::string::npos;
     if (v.find(",focus,") != std::string::npos) g_full_focus = true;
@@ -870,6 +900,10 @@ void AutoTick() {
       float cur = 0;
       if (MoneyAddr(&cur) && cur < 1000000.0f) MoneySet(1234567.0f);
     }
+    if (g_auto.respect) {   // 1,000,000 respect: Shaun gives the Target board at the Target Chalet
+      uint32_t r = 0;
+      if (RespectAddr(&r) && r < 1000000u) RespectSet(1000000u);
+    }
     if (g_auto.unlock) {
       const LockInfo r = Locks(false, false);
       if (r.ok && r.locked) { Locks(true, false); REXLOG_INFO("sws cheats: Base game + unlocked {} of {} items", r.locked, r.slots); }
@@ -878,8 +912,8 @@ void AutoTick() {
   }
   if (g_auto.status_every && t >= g_auto.next_status) {
     g_auto.next_status = t + g_auto.status_every;
-    REXLOG_INFO("sws status t={:.0f} money=[{}] locks=[{}] powers=[{}] syncs={} req={}/{} items={}/{} mtn={}/{} oob={}/{} kill={}/{}", t,
-                MoneyText(), LocksText(), PowersText(), g_focus_syncs.load(), g_false_requirements.load(), g_seen_requirements.load(),
+    REXLOG_INFO("sws status t={:.0f} respect=[{}] money=[{}] locks=[{}] powers=[{}] syncs={} req={}/{} items={}/{} mtn={}/{} oob={}/{} kill={}/{}", t,
+                RespectText(), MoneyText(), LocksText(), PowersText(), g_focus_syncs.load(), g_false_requirements.load(), g_seen_requirements.load(),
                 g_false_items.load(), g_seen_items.load(), g_false_mountains.load(), g_seen_mountains.load(), g_oob_blocked.load(),
                 g_oob_seen.load(), g_death_blocked.load(), g_death_seen.load());
     REXLOG_INFO("sws status riders: {} out there, {} wanted (game {} x {})   force pushes {} (last hit {} of {}, {} asked with Focus off)   uphill boost pushes {}",
@@ -1028,8 +1062,9 @@ class Menu final : public rex::ui::ImGuiDialog {
       {"PLAY", nullptr, nullptr, ""},
       {"Base game +", [] { IniSet("unlock", IniGet("unlock", "0") == "1" ? "0" : "1"); }, [] { return IniOnOff("unlock"); },
        std::string("Everything unlocked and kept unlocked: every item in the shops, all focus powers, money topped up "
-                   "to $1,234,567, and every unlock, mountain and requirement check passes. On the Target disc this opens "
-                   "the Target mountain (through Alaska). Shop items still have to be bought. Skips the game's normal "
+                   "to $1,234,567, and every unlock, mountain and requirement check passes. Total respect is raised to "
+                   "1,000,000. On the Target disc this opens the Target mountain (through Alaska), and Shaun gives "
+                   "the Target board at the Target Chalet. Shop items still have to be bought. Skips the game's normal "
                    "progression.") + next},
       {"FOLDERS", nullptr, nullptr, ""},
       {"Open the saves folder", [] { OpenFolder(rex::cvar::GetFlagByName("user_data_root")); }, nullptr,
@@ -1092,6 +1127,11 @@ class Menu final : public rex::ui::ImGuiDialog {
       {"Unlock everything", [] { UnlockEverything(); }, nullptr,
        "Sets your money to $9,999,999, unlocks all 13 locked items, gives all four focus powers and makes every item and "
        "mountain check pass. Use it while you are on a mountain with your save loaded."},
+      {"RESPECT", nullptr, nullptr, ""},
+      {"Set respect to 1,000,000", [] { RespectSet(1000000u); }, RespectText,
+       "Sets your total respect to 1,000,000. That is what Shaun asks for before he gives you the Target board: then "
+       "go to the Target Chalet on the Target mountain (reached through Alaska). Respect you earn keeps adding on top."},
+      {"Add 100,000 respect", [] { RespectAdd(100000u); }, RespectText, "Adds 100,000 to your total respect."},
       {"MONEY", nullptr, nullptr, ""},
       {"Add $10,000", [] { MoneyAdd(10000.0f); }, MoneyText, "Adds $10,000 to the money you have now."},
       {"Add $100,000", [] { MoneyAdd(100000.0f); }, MoneyText, "Adds $100,000 to the money you have now."},

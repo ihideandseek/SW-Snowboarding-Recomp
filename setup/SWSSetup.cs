@@ -58,6 +58,7 @@ class SetupForm : Form
     readonly CheckBox toolsCheck = new CheckBox();
     readonly CheckBox shortcutCheck = new CheckBox();
     readonly CheckBox mnkCheck = new CheckBox();
+    readonly CheckBox unlockCheck = new CheckBox();
     readonly Label toolsState = new Label();
     LinkLabel licLink;
     // null until the check has run; then empty when Visual Studio Build Tools and clang 20+ are both found.
@@ -121,6 +122,10 @@ class SetupForm : Form
         var pictureRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Dock = DockStyle.Fill, Margin = new Padding(S(0)), BackColor = Theme.Paper };
         pictureRow.Controls.Add(pictureBox); pictureRow.Controls.Add(mnkCheck);
         body.Controls.Add(pictureRow, 0, row); body.SetColumnSpan(pictureRow, 3);
+        row++;
+        Style(unlockCheck, "Unlock everything: all boards, gear and focus powers, plus money (applied every time the game starts)");
+        unlockCheck.Margin = new Padding(0, S(8), 0, 0);
+        body.Controls.Add(unlockCheck, 0, row); body.SetColumnSpan(unlockCheck, 3);
         row++;
 
         Style(toolsCheck, "Install the build tools this PC is missing (one administrator prompt)");
@@ -226,6 +231,7 @@ class SetupForm : Form
         if (kv.TryGetValue("picture", out v) && v == "fast") pictureBox.SelectedIndex = 1;
         if (kv.TryGetValue("tools", out v) && v == "1") toolsCheck.Checked = true;
         if (kv.TryGetValue("mnk", out v) && v == "1") mnkCheck.Checked = true;
+        if (kv.TryGetValue("unlock", out v) && v == "1") unlockCheck.Checked = true;
     }
 
     void SaveSettings()
@@ -233,7 +239,7 @@ class SetupForm : Form
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(settingsFile));
             File.WriteAllLines(settingsFile, new[] { "dir=" + dirBox.Text.Trim(), "iso=" + isoBox.Text.Trim(),
-                "picture=" + Preset, "tools=" + (toolsCheck.Checked ? "1" : "0"), "mnk=" + (mnkCheck.Checked ? "1" : "0") });
+                "picture=" + Preset, "tools=" + (toolsCheck.Checked ? "1" : "0"), "mnk=" + (mnkCheck.Checked ? "1" : "0"), "unlock=" + (unlockCheck.Checked ? "1" : "0") });
         } catch { }
     }
 
@@ -500,6 +506,7 @@ class SetupForm : Form
         args.Append(" -Scale ").Append(Preset == "fast" ? "1" : "2").Append(" -NoXmaDiag");
         args.Append(" -UserData ").Append(Quote(Path.Combine(dir, "userdata")));
         if (mnkCheck.Checked) args.Append(" -Mnk");
+        if (unlockCheck.Checked) args.Append(" -Cheat money,unlock,powers");   // the cheat menu's 'unlock everything', on every start
         try {
             Process.Start(new ProcessStartInfo("powershell.exe", args.ToString()) {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.Combine(dir, "src") });
@@ -636,7 +643,7 @@ class SetupForm : Form
         installBtn.Text = busy ? "CANCEL" : (IsBuilt(InstallDir) ? "REBUILD" : "INSTALL");
         installBtn.Badge = busy ? "B" : "X"; installBtn.Invalidate();
         playBtn.Enabled = !busy && IsBuilt(InstallDir);
-        foreach (Control c in new Control[] { isoBox, dirBox, toolsCheck, pictureBox, mnkCheck }) c.Enabled = !busy;
+        foreach (Control c in new Control[] { isoBox, dirBox, toolsCheck, pictureBox, mnkCheck, unlockCheck }) c.Enabled = !busy;
         UseWaitCursor = false;
     }
 

@@ -17,8 +17,10 @@
 #   -NoDareFix       turn the third music fix off (the game's stream feed throttle is written off when it can never clear)
 #   -UserData <dir>  keep saves and settings in this folder instead of run\userdata (the launcher package uses it)
 #   -Extra ...       extra switches passed straight to the game
+#   -Cheat list      cheats applied on every start, as SWS_CHEAT: money,unlock,powers is 'unlock everything'
+#                    (a SWS_CHEAT already set by Play.cmd is kept)
 param([int]$Scale = 2, [ValidateSet('none','fxaa','fxaa_extreme')][string]$Aa = 'fxaa', [string]$Profile = '', [ValidateSet('none','fast','some','full')][string]$Readback = 'none',
-      [switch]$Rov, [switch]$NoRptr, [switch]$Mnk, [switch]$GpuDebug, [switch]$Diag, [switch]$NoXmaDiag, [switch]$AudioDiag, [switch]$NoXmaFix, [switch]$NoXmaCarry, [switch]$NoDareFix, [string]$UserData = '', [string[]]$Extra = @())
+      [switch]$Rov, [switch]$NoRptr, [switch]$Mnk, [switch]$GpuDebug, [switch]$Diag, [switch]$NoXmaDiag, [switch]$AudioDiag, [switch]$NoXmaFix, [switch]$NoXmaCarry, [switch]$NoDareFix, [string]$UserData = '', [string[]]$Extra = @(), [string]$Cheat = '')
 $Repo = Split-Path -Parent $PSScriptRoot
 $t    = Get-Date -Format 'yyyyMMdd_HHmmss'
 $exe  = Join-Path $Repo 'app\out\build\win-amd64-relwithdebinfo\sws.exe'
@@ -34,7 +36,9 @@ if ($Rov) { $a += @('--render_target_path_d3d12=rov') }
 if ($Mnk) { $a += @('--mnk_mode=true') }
 if ($GpuDebug) { $a += @('--d3d12_debug=true') }
 if ($Diag -or $AudioDiag) { $a += @('--log_max_file_size_mb=200') }
+$cheatEnv = $env:SWS_CHEAT
 Get-ChildItem Env: | Where-Object { $_.Name -like 'SWS_*' } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+if ($Cheat) { $env:SWS_CHEAT = $Cheat } elseif ($cheatEnv) { $env:SWS_CHEAT = $cheatEnv }
 if (-not $NoXmaDiag) { $env:SWS_XMA_DIAG = '2'; $env:SWS_STATUS = '10' }
 if ($AudioDiag) { $env:SWS_AUDIO_DIAG = '1' }
 if ($NoDareFix) { $env:SWS_DARE_FIX = '0' }

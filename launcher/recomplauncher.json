@@ -97,6 +97,24 @@
           ]
         }
       ]
+    },
+    {
+      "id": "unlock",
+      "label": "Unlock everything",
+      "help": "Unlocks every board, outfit and item, gives all focus powers and sets your money to 1,234,567, on every start. Turn it off to play normally; what was unlocked stays unlocked.",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Off",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "unlock"
+          ]
+        }
+      ]
     }
   ],
   "system": {

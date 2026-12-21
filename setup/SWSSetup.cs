@@ -220,7 +220,7 @@ class SetupForm : Form
         // Started from an install folder (the copy setup leaves there): that folder.
         if (File.Exists(Path.Combine(ExeDir, "src", "sws_bundled.txt")) || File.Exists(Path.Combine(ExeDir, "sws_ready.txt"))) dirBox.Text = ExeDir;
         else if (kv.TryGetValue("dir", out v) && v.Length > 0) dirBox.Text = v;
-        else dirBox.Text = Path.Combine(ExeDir, "SWS Recomp");
+        else dirBox.Text = ShortEnough(Path.Combine(ExeDir, "SWS Recomp")) ? Path.Combine(ExeDir, "SWS Recomp") : ShortDir(ExeDir);
         if (kv.TryGetValue("iso", out v) && File.Exists(v)) isoBox.Text = v;
         else isoBox.Text = FindIso() ?? "";
         if (kv.TryGetValue("picture", out v) && v == "fast") pictureBox.SelectedIndex = 1;
@@ -250,6 +250,17 @@ class SetupForm : Form
             } catch { }
         }
         return null;
+    }
+
+    // The SDK build nests about 165 characters of its own folders under the install folder, and CMake and the
+    // compilers stop near 250 (see install.log's CMAKE_OBJECT_PATH_MAX warning), so keep the install folder short.
+    const int MaxInstallPath = 50;
+    static bool ShortEnough(string dir) { return dir.Length <= MaxInstallPath; }
+    static string ShortDir(string near)
+    {
+        string root = "C:\\";
+        try { root = Path.GetPathRoot(Path.GetFullPath(near)); } catch { }
+        return Path.Combine(root, "SWS Recomp");
     }
 
     string Preset { get { return pictureBox.SelectedIndex == 1 ? "fast" : "sharp"; } }
@@ -292,6 +303,17 @@ class SetupForm : Form
         if (dir.Length == 0) { Warn("Pick an install folder."); return; }
         if (dir.IndexOf('"') >= 0 || dir.IndexOf('\'') >= 0) { Warn("The install folder's name must not contain quote marks."); return; }
         if (!built && !File.Exists(iso)) { Warn("Pick your disc image (.iso) first."); return; }
+        if (!built && !ShortEnough(dir))
+        {
+            string shortDir = ShortDir(dir);
+            var r = MessageBox.Show(this,
+                "The install folder's path is long (" + dir.Length + " characters). The build nests its own folders deep inside it, " +
+                "and some build tools stop at about 250 characters in total, so a long path can make the build fail.\n\n" +
+                "Install to " + shortDir + " instead?",
+                AppTitle, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+            if (r == DialogResult.Cancel) return;
+            if (r == DialogResult.Yes) { dirBox.Text = shortDir; dir = InstallDir; }
+        }
         string pcProblem = PcProblem();
         if (pcProblem != null) { MessageBox.Show(this, pcProblem, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
         if (iso.Length > 0 && !File.Exists(iso)) { Warn("The disc image was not found:\n" + iso); return; }

@@ -16,6 +16,37 @@ $Mark  = Join-Path $Dest '.tfu_patch_applied'
 function Stop-With($msg) { Write-Host "STOP (SDK): $msg" -ForegroundColor Red; exit 1 }
 function Step($t) { Write-Host "`n--- SDK: $t ---" -ForegroundColor Cyan }
 
+# Git for Windows checks a symlink out as a small text file holding the target path, unless symlinks are enabled
+# (Developer Mode or core.symlinks=true). The SDK's libmspack has some (cabextract/mspack/lzxd.c -> ../../libmspack/...),
+# and clang then fails on "../../libmspack/mspack/lzxd.c" as source code. Replace each such stub with what it points to.
+function Repair-Symlinks([string]$root) {
+    $repos = @($root) + @(git -C $root submodule foreach --recursive --quiet 'echo $displaypath' 2>$null | ForEach-Object { Join-Path $root $_ })
+    $fixed = 0
+    for ($pass = 0; $pass -lt 3; $pass++) {   # a link to another link resolves on the next pass
+        foreach ($r in $repos) {
+            foreach ($line in @(git -C $r ls-files -s 2>$null)) {
+                if ($line -notmatch '^120000 \S+ \d+\t(.+)$') { continue }
+                $link = Join-Path $r $Matches[1]
+                if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { continue }
+                $item = Get-Item -LiteralPath $link -Force
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }   # a real symlink: fine
+                if ($item.Length -gt 1024) { continue }                                       # already the real file
+                $target = (Get-Content -LiteralPath $link -Raw).Trim()
+                if (-not $target -or $target -match '[\r\n]') { continue }
+                $src = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $link) $target))
+                if (Test-Path -LiteralPath $src -PathType Leaf) {
+                    if ((Get-Item -LiteralPath $src).Length -le 1024 -and (Get-Content -LiteralPath $src -Raw).Trim() -eq $target) { continue }
+                    Copy-Item -LiteralPath $src -Destination $link -Force; $fixed++
+                } elseif (Test-Path -LiteralPath $src -PathType Container) {
+                    Remove-Item -LiteralPath $link -Force
+                    Copy-Item -LiteralPath $src -Destination $link -Recurse -Force; $fixed++
+                }
+            }
+        }
+    }
+    if ($fixed) { Write-Host "replaced $fixed symlink stub(s) with the files they point to" }
+}
+
 # sws: with -OwnSdk this repo keeps its OWN SDK copy: tfu patch + tools\Patch-SdkRptr.ps1 + tools\Patch-SdkXma.ps1 (the TFU2 copy is left alone)
 $SdkRev = '5-sws2'   # bump when tools\Patch-SdkRptr.ps1 gains an edit: forces an incremental SDK rebuild
 $RptrBuilt = Join-Path $Dest '.tfu2_rptr_built'
@@ -60,6 +91,8 @@ try {
         Set-Content $Mark $Base -Encoding ASCII
     } else { Write-Host 'patch already applied' }
 
+    Step 'symlinks'
+    Repair-Symlinks $Dest
     Step 'tfu2 read-pointer patch'
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Repo 'tools\Patch-SdkRptr.ps1') -Sdk $Dest
     if ($LASTEXITCODE -eq 1) { Stop-With 'tools\Patch-SdkRptr.ps1 could not be applied.' }

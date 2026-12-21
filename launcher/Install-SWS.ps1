@@ -267,7 +267,11 @@ if (Test-Path $dev) {
                 $dst = [IO.Path]::GetFullPath((Join-Path $Src $e.FullName))
                 if (-not $dst.StartsWith($full, [StringComparison]::OrdinalIgnoreCase)) { continue }
                 New-Item -ItemType Directory -Force (Split-Path -Parent $dst) | Out-Null
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dst, $true)
+                $es = $e.Open(); $ms = New-Object IO.MemoryStream; $es.CopyTo($ms); $es.Close(); $data = $ms.ToArray()
+                # An unchanged file keeps its date, so an update rebuilds only what changed.
+                if ((Test-Path -LiteralPath $dst) -and (Get-Item -LiteralPath $dst -Force).Length -eq $data.Length -and
+                    [Linq.Enumerable]::SequenceEqual([byte[]][IO.File]::ReadAllBytes($dst), [byte[]]$data)) { continue }
+                [IO.File]::WriteAllBytes($dst, $data)
                 [IO.File]::SetLastWriteTime($dst, [DateTime]::Now)   # zip times carry no time zone (see below)
             }
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $stampFile, $true)

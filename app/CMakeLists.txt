@@ -34,3 +34,15 @@ endif()
 if(WIN32)
     target_link_libraries(sws PRIVATE dbghelp)
 endif()
+
+# Icon for the game's window and taskbar: SDL takes the window icon from the exe's first icon resource. Only when a
+# resource compiler works here, so a toolchain without one still builds the game (just without the icon).
+if(WIN32)
+    include(CheckLanguage)
+    check_language(RC)
+    if(CMAKE_RC_COMPILER)
+        enable_language(RC)
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/sws_icon.rc" "1 ICON \"${CMAKE_CURRENT_SOURCE_DIR}/src/sws.ico\"\n")
+        target_sources(sws PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/sws_icon.rc")
+    endif()
+endif()

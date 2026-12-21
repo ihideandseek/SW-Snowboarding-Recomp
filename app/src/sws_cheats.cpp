@@ -1,4 +1,5 @@
-// sws: in-game cheat menu. F9 or L3+R3 (both stick clicks) toggles. While open the game gets no pad input.
+// sws: in-game recomp menu (cheats, quit). START+BACK, L3+R3 (both stick clicks) or F9 toggles. While open the game gets
+// no pad input. Drawn in the style of the game's own menus.
 // D-pad / arrows: move   A / Enter: use   B / Esc: close.
 // Menu shell ported from the TFU2 recomp (same input gate, same XInput read).
 //
@@ -843,6 +844,44 @@ void AutoTick() {
   }
 }
 
+// Quit from the menu: close the game's window the way its close button does, so the runtime shuts down normally.
+BOOL CALLBACK CloseOwnWindow(HWND h, LPARAM pid) {
+  DWORD p = 0;
+  GetWindowThreadProcessId(h, &p);
+  if (p == DWORD(pid) && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) PostMessageW(h, WM_CLOSE, 0, 0);
+  return TRUE;
+}
+void QuitGame() {
+  SettingsSave();
+  REXLOG_INFO("sws: quit from the recomp menu");
+  EnumWindows(CloseOwnWindow, LPARAM(GetCurrentProcessId()));
+}
+
+// ---- the menu's look: the game's own menus (white snowy panel, black brush strokes, stencil capitals, pad badges) ----
+constexpr ImU32 kInk = IM_COL32(16, 16, 16, 255), kPaper = IM_COL32(238, 238, 236, 248), kSmoke = IM_COL32(95, 95, 95, 255);
+constexpr ImU32 kPadA = IM_COL32(76, 175, 60, 255), kPadB = IM_COL32(214, 44, 40, 255);
+
+// A black brush stroke: a bar with a ragged dry-brush tail on the right.
+void Brush(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col) {
+  const float h = b.y - a.y, tail = h * 0.9f;
+  dl->AddRectFilled(a, ImVec2(b.x - tail, b.y), col);
+  for (int k = 0; k < 5; ++k) {   // bristles
+    const float y0 = a.y + h * (0.02f + 0.2f * k), y1 = y0 + h * 0.18f;
+    const float len = tail * (0.55f + 0.45f * float((k * 7 + 3) % 5) / 4.0f);
+    dl->AddTriangleFilled(ImVec2(b.x - tail, y0), ImVec2(b.x - tail + len, (y0 + y1) * 0.5f), ImVec2(b.x - tail, y1), col);
+  }
+  dl->AddRectFilled(ImVec2(b.x - tail, a.y + h * 0.1f), ImVec2(b.x - tail * 0.6f, b.y - h * 0.1f), col);
+}
+
+// A round pad badge with its letter, like the game's button prompts.
+void Badge(ImDrawList* dl, ImVec2 c, float r, ImU32 col, const char* letter) {
+  dl->AddCircleFilled(c, r, IM_COL32(235, 235, 235, 255));
+  dl->AddCircleFilled(c, r * 0.84f, col);
+  const float fs = r * 1.15f;
+  const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, letter);
+  dl->AddText(ImGui::GetFont(), fs, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), IM_COL32_WHITE, letter);
+}
+
 class Menu final : public rex::ui::ImGuiDialog {
  public:
   explicit Menu(rex::ui::ImGuiDrawer* d) : ImGuiDialog(d) {
@@ -872,6 +911,8 @@ class Menu final : public rex::ui::ImGuiDialog {
       {"EXPERIMENTAL (may skip or break progression; use a throwaway save)", nullptr, nullptr},
       {"Mountain-available checks always pass", [] { g_pass_mountains = !g_pass_mountains; }, [] { return OnOffSeen(g_pass_mountains, g_seen_mountains, g_false_mountains); }},
       {"Requirement checks always pass (challenges)", [] { g_pass_requirements = !g_pass_requirements; }, [] { return OnOffSeen(g_pass_requirements, g_seen_requirements, g_false_requirements); }},
+      {"GAME", nullptr, nullptr},
+      {"Quit the game (saves these settings; save your progress in the game first)", [] { QuitGame(); }, nullptr},
     };
     // Developer runs only (tools\run.ps1): this item stops every thread for a moment to read its stack.
     if (g_dev_log) {
@@ -884,7 +925,7 @@ class Menu final : public rex::ui::ImGuiDialog {
   void OnDraw(ImGuiIO& io) override {
     (void)io;
     AutoTick();
-    constexpr WORD kUp = 0x0001, kDown = 0x0002, kL3 = 0x0040, kR3 = 0x0080, kA = 0x1000, kB = 0x2000;
+    constexpr WORD kUp = 0x0001, kDown = 0x0002, kStart = 0x0010, kBack = 0x0020, kL3 = 0x0040, kR3 = 0x0080, kA = 0x1000, kB = 0x2000;
     const bool fg = Foreground();
     PadState pad = fg ? ReadPad() : PadState{};
     const WORD now = pad.buttons, pressed = now & ~prev_, released = prev_ & ~now;
@@ -893,7 +934,9 @@ class Menu final : public rex::ui::ImGuiDialog {
     const bool k_toggle = key(VK_F9), k_up = key(VK_UP), k_down = key(VK_DOWN), k_ok = key(VK_RETURN), k_esc = key(VK_ESCAPE);
     const bool k_push = key(VK_F7);
     bool open = g_open;
-    const bool combo = (now & (kL3 | kR3)) == (kL3 | kR3) && (pressed & (kL3 | kR3));
+    const bool sticks = (now & (kL3 | kR3)) == (kL3 | kR3) && (pressed & (kL3 | kR3));
+    const bool start_back = (now & (kStart | kBack)) == (kStart | kBack) && (pressed & (kStart | kBack));
+    const bool combo = sticks || start_back;
     if (combo || k_toggle) { open = !open; close_on_b_ = false; }
     if (open && (pressed & kB)) close_on_b_ = true;
     if (open && close_on_b_ && (released & kB)) { open = false; close_on_b_ = false; }
@@ -917,24 +960,75 @@ class Menu final : public rex::ui::ImGuiDialog {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
                             ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowBgAlpha(0.92f);
-    if (ImGui::Begin("SHAUN WHITE SNOWBOARDING  -  CHEATS##swsmenu", nullptr,
-                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::ColorConvertU32ToFloat4(kPaper));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(kInk));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kInk));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 2.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28.0f, 20.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 3.0f));
+    if (ImGui::Begin("##swsmenu", nullptr,
+                     ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove)) {
+      ImDrawList* dl = ImGui::GetWindowDrawList();
+      const float fs = ImGui::GetFontSize(), base = ImGui::GetStyle().FontSizeBase;
+      const float row_w = fs * 52.0f, state_x = fs * 34.0f;
+
+      // Title, then a black banner with the subtitle, like the game's screen headings.
+      ImGui::PushFont(nullptr, base * 2.4f);
+      ImGui::TextUnformatted("RECOMP MENU");
+      ImGui::PopFont();
+      {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float h = fs * 1.6f;
+        Brush(dl, p, ImVec2(p.x + fs * 24.0f, p.y + h), kInk);
+        dl->AddText(ImVec2(p.x + fs * 0.6f, p.y + (h - fs) * 0.5f), IM_COL32_WHITE, "SHAUN WHITE SNOWBOARDING  /  PC");
+        ImGui::Dummy(ImVec2(fs * 24.0f, h + fs * 0.4f));
+      }
+
       for (int i = 0; i < n; ++i) {
         const Item& it = items_[i];
-        if (!it.run) {
-          if (i) ImGui::Spacing();
-          ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s", it.label.c_str());
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        if (!it.run) {   // section heading: a short black brush banner
+          ImGui::Dummy(ImVec2(row_w, fs * 0.35f));
+          const ImVec2 q = ImGui::GetCursorScreenPos();
+          const float h = fs * 1.35f, w = ImGui::CalcTextSize(it.label.c_str()).x + fs * 3.0f;
+          Brush(dl, q, ImVec2(q.x + w, q.y + h), kInk);
+          dl->AddText(ImVec2(q.x + fs * 0.5f, q.y + (h - fs) * 0.5f), IM_COL32_WHITE, it.label.c_str());
+          ImGui::Dummy(ImVec2(w, h));
           continue;
         }
-        const std::string text = "    " + it.label + "##i" + std::to_string(i);
-        if (ImGui::Selectable(text.c_str(), sel_ == i, 0, ImVec2(560.0f, 0.0f))) { sel_ = i; run = i; }
-        if (it.state) { ImGui::SameLine(600.0f); ImGui::TextDisabled("%s", it.state().c_str()); }
+        const float h = fs * 1.45f;
+        const std::string id = "##i" + std::to_string(i);
+        if (ImGui::InvisibleButton(id.c_str(), ImVec2(row_w, h))) { sel_ = i; run = i; }
+        const bool on = sel_ == i;
+        if (on) Brush(dl, ImVec2(p.x - fs * 0.3f, p.y), ImVec2(p.x + row_w, p.y + h), kInk);
+        else if (ImGui::IsItemHovered()) dl->AddRectFilled(p, ImVec2(p.x + row_w - fs, p.y + h), IM_COL32(0, 0, 0, 28));
+        const float ty = p.y + (h - fs) * 0.5f;
+        dl->AddText(ImVec2(p.x + fs * 0.8f, ty), on ? IM_COL32_WHITE : kInk, it.label.c_str());
+        if (it.state) {
+          const std::string st = it.state();
+          dl->AddText(ImVec2(p.x + state_x + fs * 8.0f, ty), on ? IM_COL32(200, 200, 200, 255) : kSmoke, st.c_str());
+        }
       }
-      ImGui::Separator();
-      ImGui::TextDisabled("F9 or L3+R3: open/close    D-pad or arrows: move    A or Enter: use    B or Esc: close");
+
+      // Footer: pad prompts in the game's style.
+      ImGui::Dummy(ImVec2(row_w, fs * 0.6f));
+      {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float r = fs * 0.75f, cy = p.y + r;
+        Badge(dl, ImVec2(p.x + r, cy), r, kPadA, "A");
+        dl->AddText(ImVec2(p.x + r * 2.4f, cy - fs * 0.5f), kInk, "SELECT");
+        Badge(dl, ImVec2(p.x + fs * 8.0f + r, cy), r, kPadB, "B");
+        dl->AddText(ImVec2(p.x + fs * 8.0f + r * 2.4f, cy - fs * 0.5f), kInk, "BACK");
+        dl->AddText(ImVec2(p.x + fs * 15.0f, cy - fs * 0.5f), kSmoke,
+                    "Open / close: START + BACK, both sticks, or F9.   Keys: arrows, Enter, Esc");
+        ImGui::Dummy(ImVec2(row_w, r * 2.0f + fs * 0.2f));
+      }
     }
     ImGui::End();
+    ImGui::PopStyleVar(4);
+    ImGui::PopStyleColor(3);
     if (run >= 0 && selectable(run)) { items_[run].run(); SettingsSave(); }
   }
 
@@ -977,7 +1071,7 @@ class Menu final : public rex::ui::ImGuiDialog {
       if (kind >= 0 && ago < 1.0) ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.5f, 1.0f), "%s - held: %s", kEvtName[kind], PadText(g_evt_pad.load()).c_str());
       else if (kind >= 0) ImGui::TextDisabled("last: %s - held: %s", kEvtName[kind], PadText(g_evt_pad.load()).c_str());
       else ImGui::TextDisabled("? = not confirmed. Use a power: this line shows the buttons");
-      ImGui::TextDisabled("F9 / L3+R3: cheats");
+      ImGui::TextDisabled("START+BACK, both sticks or F9: recomp menu");
     }
     ImGui::End();
   }

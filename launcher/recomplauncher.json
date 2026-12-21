@@ -81,7 +81,7 @@
     {
       "id": "picture",
       "label": "Picture",
-      "help": "Sharp renders four times the console's pixels. Fast is the console's 720p, for slower graphics cards.",
+      "help": "Sharp renders four times the console's pixels (1440p). Fast is the console's 720p, for slower graphics cards. Ultra is 4K (nine times the pixels), for fast graphics cards.",
       "in": "args",
       "choices": [
         {
@@ -94,6 +94,12 @@
           "label": "Fast (720p + FXAA)",
           "args": [
             "fast"
+          ]
+        },
+        {
+          "label": "Ultra (4K + FXAA)",
+          "args": [
+            "ultra"
           ]
         }
       ]

@@ -114,9 +114,9 @@ class SetupForm : Form
         pictureBox.DropDownStyle = ComboBoxStyle.DropDownList;
         pictureBox.FlatStyle = FlatStyle.Flat;
         pictureBox.BackColor = Color.White; pictureBox.ForeColor = Theme.Ink; pictureBox.Font = new Font("Segoe UI", 10f);
-        pictureBox.Items.AddRange(new object[] { "Sharp  -  1440p + FXAA", "Fast  -  720p, for slower graphics cards" });
+        pictureBox.Items.AddRange(new object[] { "Sharp  -  1440p + FXAA", "Fast  -  720p, for slower graphics cards", "Ultra  -  4K (2160p) + FXAA, for fast graphics cards" });
         pictureBox.SelectedIndex = 0;
-        pictureBox.Width = S(320); pictureBox.Margin = new Padding(S(0), S(2), S(20), S(2));
+        pictureBox.Width = S(380); pictureBox.DropDownWidth = S(480); pictureBox.Margin = new Padding(S(0), S(2), S(20), S(2));
         Style(mnkCheck, "Keyboard + mouse as the controller");
         mnkCheck.Margin = new Padding(S(0), S(4), S(0), S(0));
         var pictureRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Dock = DockStyle.Fill, Margin = new Padding(S(0)), BackColor = Theme.Paper };
@@ -229,6 +229,7 @@ class SetupForm : Form
         if (kv.TryGetValue("iso", out v) && File.Exists(v)) isoBox.Text = v;
         else isoBox.Text = FindIso() ?? "";
         if (kv.TryGetValue("picture", out v) && v == "fast") pictureBox.SelectedIndex = 1;
+        if (kv.TryGetValue("picture", out v) && v == "ultra") pictureBox.SelectedIndex = 2;
         if (kv.TryGetValue("tools", out v) && v == "1") toolsCheck.Checked = true;
         if (kv.TryGetValue("mnk", out v) && v == "1") mnkCheck.Checked = true;
         if (kv.TryGetValue("unlock", out v) && v == "1") unlockCheck.Checked = true;
@@ -269,7 +270,7 @@ class SetupForm : Form
         return Path.Combine(root, "SWS Recomp");
     }
 
-    string Preset { get { return pictureBox.SelectedIndex == 1 ? "fast" : "sharp"; } }
+    string Preset { get { return pictureBox.SelectedIndex == 1 ? "fast" : pictureBox.SelectedIndex == 2 ? "ultra" : "sharp"; } }
     string InstallDir { get { return dirBox.Text.Trim().TrimEnd('\\', '/'); } }
     bool IsBuilt(string dir) { return File.Exists(Path.Combine(dir, "sws_ready.txt")) && File.Exists(Path.Combine(dir, "Play.cmd")); }
 
@@ -423,7 +424,12 @@ class SetupForm : Form
                     if (e.FullName.EndsWith("/")) { Directory.CreateDirectory(target); continue; }
                     if (e.Name == "sws_bundled.txt") continue;   // written last, so a cut-off unpack is redone
                     Directory.CreateDirectory(Path.GetDirectoryName(target));
-                    e.ExtractToFile(target, true);
+                    byte[] data;
+                    using (var es = e.Open()) using (var ms = new MemoryStream()) { es.CopyTo(ms); data = ms.ToArray(); }
+                    // A file that didn't change keeps its date, so an update rebuilds only what changed (a new
+                    // manifest date alone would redo the whole recompilation).
+                    if (File.Exists(target) && new FileInfo(target).Length == data.Length && File.ReadAllBytes(target).SequenceEqual(data)) continue;
+                    File.WriteAllBytes(target, data);
                     // Zip times have no time zone: one packed on a UTC machine lands hours in the future here, and
                     // ninja then regenerates build.ninja forever ("still dirty after 100 tries"). Date files now.
                     File.SetLastWriteTime(target, DateTime.Now);
@@ -510,7 +516,7 @@ class SetupForm : Form
         // The same switches Play.cmd passes (picture scale, music diagnostics off, saves beside the install), plus the
         // keyboard option, which Play.cmd has no argument for.
         var args = new StringBuilder("-NoProfile -ExecutionPolicy Bypass -File ").Append(Quote(run));
-        args.Append(" -Scale ").Append(Preset == "fast" ? "1" : "2").Append(" -NoXmaDiag");
+        args.Append(" -Scale ").Append(Preset == "fast" ? "1" : Preset == "ultra" ? "3" : "2").Append(" -NoXmaDiag");
         args.Append(" -UserData ").Append(Quote(Path.Combine(dir, "userdata")));
         if (mnkCheck.Checked) args.Append(" -Mnk");
         if (unlockCheck.Checked) args.Append(" -Cheat money,unlock,powers");   // the cheat menu's 'unlock everything', on every start

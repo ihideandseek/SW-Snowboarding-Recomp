@@ -1,11 +1,13 @@
 @echo off
-rem Starts the built game. First argument or SWS_PRESET: sharp (default, 2560x1440 + FXAA) or fast (1280x720 + FXAA).
+rem Starts the built game. First argument or SWS_PRESET: sharp (default, 2560x1440 + FXAA), fast (1280x720 + FXAA)
+rem or ultra (3840x2160 + FXAA).
 rem SWS_USERDATA: folder for saves and settings (default run\userdata in this folder).
 setlocal
 set "P=%SWS_PRESET%"
 if not "%~1"=="" set "P=%~1"
 set "SCALE=2"
 if /i "%P%"=="fast" set "SCALE=1"
+if /i "%P%"=="ultra" set "SCALE=3"
 if not exist "%~dp0app\out\build\win-amd64-relwithdebinfo\sws.exe" goto notbuilt
 if defined SWS_USERDATA goto withdata
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\run.ps1" -Scale %SCALE% -NoXmaDiag

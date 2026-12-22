@@ -1,13 +1,13 @@
 #!/bin/sh
 # Packs a release the way RecompLauncher installs it (docs/DEVELOPERS.md in elripalda/RecompLauncher):
-#   dist/SWSBR-<version>-Windows-x64.zip            recomplauncher.json, Prepare.cmd, Play.cmd, Install-SWS.ps1,
+#   dist/SW-Snowboarding-Recomp-<version>-Windows-x64.zip            recomplauncher.json, Prepare.cmd, Play.cmd, Install-SWS.ps1,
 #                                                    README.txt, LICENSE and sws-bundle.zip (this commit's source)
-#   dist/SWSBR-<version>-setup-tool-Windows-x64.exe  the one-window setup for players without the launcher
+#   dist/SW-Snowboarding-Recomp-<version>-setup-tool-Windows-x64.exe  the one-window setup for players without the launcher
 # Usage: tools/Package-Release.sh v1.0.0      (needs git, python3, and mono-devel for the exe)
 set -e
 cd "$(dirname "$0")/.."
 ver="${1:?usage: $0 <version tag, e.g. v1.0.0>}"
-name="SWSBR-$ver-Windows-x64"
+name="SW-Snowboarding-Recomp-$ver-Windows-x64"
 rm -rf dist && mkdir -p "dist/$name"
 for f in recomplauncher.json Prepare.cmd Play.cmd Install-SWS.ps1 README.txt; do cp "launcher/$f" "dist/$name/"; done
 cp LICENSE "dist/$name/"
@@ -27,6 +27,6 @@ PY
 rm -rf "dist/$name"
 if command -v mcs >/dev/null 2>&1; then
     sh setup/build.sh >/dev/null
-    cp setup/out/SWS-Setup.exe "dist/SWSBR-$ver-setup-tool-Windows-x64.exe"
+    cp setup/out/SWS-Setup.exe "dist/SW-Snowboarding-Recomp-$ver-setup-tool-Windows-x64.exe"
 fi
 ls -la dist

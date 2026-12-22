@@ -23,7 +23,7 @@ jobs:
           Shaun White Snowboarding (Xbox 360) PC recompilation, for the retail and Target Limited Edition discs.
 
           - **RecompLauncher:** add the game and give it your own disc image (.iso). Setup builds the game on your PC.
-          - **Without RecompLauncher:** download `SWSBR-…-setup-tool-Windows-x64.exe`, run it, pick your disc image and press Install.
+          - **Without RecompLauncher:** download `SW-Snowboarding-Recomp-…-setup-tool-Windows-x64.exe`, run it, pick your disc image and press Install.
 
           No game files are included: you need your own disc. Windows 10/11 x64 with AVX2, about 15 GB free.
           NOTES

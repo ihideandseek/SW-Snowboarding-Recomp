@@ -22,7 +22,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Shaun White Snowboarding PC Setup")]
-[assembly: AssemblyProduct("SWSBR - Shaun White Snowboarding recompilation")]
+[assembly: AssemblyProduct("SW Snowboarding Recomp - Shaun White Snowboarding recompilation")]
 [assembly: AssemblyVersion("1.0.0.0")]
 
 static class Program

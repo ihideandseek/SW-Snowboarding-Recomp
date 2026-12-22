@@ -21,7 +21,7 @@ param(
 $ErrorActionPreference = 'Continue'   # native tools write to stderr; exit codes are checked by hand
 try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch {}   # the launcher reads this step's output as UTF-8
 if (-not $InstallDir) { $InstallDir = $PSScriptRoot }
-$RepoUrl = 'https://github.com/ihideandseek/SWSBR.git'
+$RepoUrl = 'https://github.com/ihideandseek/SW-Snowboarding-Recomp.git'
 $InstallDir = $InstallDir.TrimEnd('\', '/')
 $Ready = Join-Path $InstallDir 'sws_ready.txt'
 $Log   = Join-Path $InstallDir 'install.log'

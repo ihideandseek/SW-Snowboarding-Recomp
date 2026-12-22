@@ -16,7 +16,7 @@ including the Target mountain.
 <a name="install"></a>
 <img src="docs/img/h-install.svg" alt="How to install" width="100%">
 
-1. Download **`SWSBR-<version>-setup-tool-Windows-x64.exe`** from [Releases](../../releases/latest) and run it.
+1. Download **`SW-Snowboarding-Recomp-<version>-setup-tool-Windows-x64.exe`** from [Releases](../../releases/latest) and run it.
 2. Pick your disc image and an install folder. Keep the folder's path short, like `D:\SWS Recomp`.
 3. Press **Install**. If the build tools are missing, setup offers to install them. The first build can take 10 minutes or more.
 4. Choose **Base game** or **Base game +**, and play.
@@ -29,10 +29,10 @@ to be installed.
 <details>
 <summary><b>Other ways to install</b></summary>
 
-**RecompLauncher:** this project isn't in the launcher's catalog yet. Download `SWSBR-<version>-Windows-x64.zip` from Releases and
+**RecompLauncher:** this project isn't in the launcher's catalog yet. Download `SW-Snowboarding-Recomp-<version>-Windows-x64.zip` from Releases and
 add it with Settings > Developers > Developer tools > "Add a build".
 
-**By hand:** unzip `SWSBR-<version>-Windows-x64.zip`, then run
+**By hand:** unzip `SW-Snowboarding-Recomp-<version>-Windows-x64.zip`, then run
 
     Prepare.cmd -Iso:D:\path\shaunwhite.iso -AcceptVsLicense
     Play.cmd

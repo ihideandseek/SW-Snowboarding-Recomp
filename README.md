@@ -143,7 +143,7 @@ This page's graphics come from `docs/make_images.py`.
 
 - **Original recompilation, fixes and cheat menu:** Hayden (DuckyNerdball). This project is built on
   [sws-recomp-release](https://github.com/DuckyNerdball/sws-recomp-release), used under the MIT license.
-- **Target edition support, setup tool, recomp menu, graphics options and save backups:** ihideandseek.
+- **Target edition support, setup tool, recomp menu, graphics options and save backups:** iHAS.
 - **ReXGlue SDK:** Tom Clay and contributors, derived from the Xenia project.
 - **Lettering on this page:** Anton, SIL Open Font License.
 

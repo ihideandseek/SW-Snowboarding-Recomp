@@ -192,9 +192,11 @@ uint32_t MoneyAddr(float* cur = nullptr) {
   return p + 0x18;
 }
 std::string MoneyText() {
-  float f = 0; char b[64];
-  if (!MoneyAddr(&f)) return "not available yet (load into a mountain first)";
-  std::snprintf(b, sizeof(b), "$%.0f", f); return b;
+  float v = 0;
+  if (!MoneyAddr(&v)) return "not available yet (load into a mountain first)";
+  std::string t = std::to_string((long long)(v));   // whole dollars, thousands separators
+  for (int k = int(t.size()) - 3; k > 0; k -= 3) t.insert(size_t(k), ",");
+  return "$" + t;
 }
 bool MoneyAdd(float d) {
   float f = 0; const uint32_t a = MoneyAddr(&f);
@@ -293,6 +295,13 @@ std::string PowersText() {
   if (c) std::snprintf(b, sizeof(b), "save %02X, rider %02X, focus %.1f", Rd32(base, s + 8) & 0xFF, int(base[c + 0x24]), RdF(base, c + 0x1C));
   else std::snprintf(b, sizeof(b), "save %02X, rider not seen yet (earn or spend focus once)", Rd32(base, s + 8) & 0xFF);
   return b;
+}
+std::string PowersOwnedText() {   // for the menu: how many of the four the save has
+  uint8_t* base = SwsBase(); const uint32_t sb = SaveBlock();
+  if (!sb) return "not available yet";
+  int n = 0;
+  for (uint32_t m = Rd32(base, sb + 8) & kAllPowers; m; m &= m - 1) ++n;
+  return std::to_string(n) + " of 4";
 }
 
 void UnlockEverything() {
@@ -628,7 +637,7 @@ void BoardTick(PPCContext& ctx, uint8_t* base, uint32_t bc) {
   }
 }
 std::string BoostText() {
-  static const char* mode[] = {"off", "ON", "STRONG"};
+  static const char* mode[] = {"Off", "On", "Strong"};
   static const char* state[] = {"rider not seen yet", "rider has no BoardComponent (see log)", "", "ready"};
   char b[128]; std::snprintf(b, sizeof(b), "%s   (%s, now %.0f m/s, %u pushes)", mode[g_boost.load() % 3], state[g_boost_state.load() & 3], g_rider_speed.load(), g_boost_pushes.load());
   return b;
@@ -837,7 +846,7 @@ std::string RidersText() {
   return b;
 }
 std::string PushText() {
-  static const char* mode[] = {"off", "ON", "STRONG"};
+  static const char* mode[] = {"Off", "On", "Strong"};
   char b[128]; const uint32_t n = g_push_count.load();
   if (!n) std::snprintf(b, sizeof(b), "%s   (not used yet)", mode[g_push_power.load() % 3]);
   else std::snprintf(b, sizeof(b), "%s   (%u pushes, the last one hit %u of %u in range)", mode[g_push_power.load() % 3], n, g_push_hit.load(), g_push_seen.load());
@@ -897,18 +906,21 @@ struct Item {
   std::function<void()> run;
   std::function<std::string()> state;      // value shown on the row (up to "   (") and in full in the panel; may be empty
   std::string desc;                        // what it does, shown on the right
+  std::string ini = {};                    // setup.ini keys (with spaces between) read only at start: tagged once changed
 };
-std::string OnOff(const std::atomic<bool>& b) { return b.load() ? "ON" : "off"; }
+std::string OnOff(const std::atomic<bool>& b) { return b.load() ? "On" : "Off"; }
 std::string OnOffSeen(const std::atomic<bool>& b, const std::atomic<uint32_t>& seen, const std::atomic<uint32_t>& was_false) {
-  char t[96]; std::snprintf(t, sizeof(t), "%s   (asked %u times, game said no %u times)", b.load() ? "ON " : "off", seen.load(), was_false.load());
+  if (!g_dev_log) return OnOff(b);
+  char t[96]; std::snprintf(t, sizeof(t), "%s   (asked %u times, game said no %u times)", b.load() ? "On " : "Off", seen.load(), was_false.load());
   return t;
 }
 std::string OnOffBlocked(const std::atomic<bool>& b, const std::atomic<uint32_t>& seen, const std::atomic<uint32_t>& blocked) {
-  char t[96]; std::snprintf(t, sizeof(t), "%s   (game asked %u times, %u ignored)", b.load() ? "ON " : "off", seen.load(), blocked.load());
+  if (!g_dev_log) return OnOff(b);
+  char t[96]; std::snprintf(t, sizeof(t), "%s   (game asked %u times, %u ignored)", b.load() ? "On " : "Off", seen.load(), blocked.load());
   return t;
 }
 std::string ShaderOverlayText() {
-  static const char* k[] = {"off", "while building", "always"};
+  static const char* k[] = {"Off", "While compiling", "Always"};
   return k[g_shader_overlay.load() % 3];
 }
 
@@ -952,7 +964,7 @@ void FpsNext() {
 }
 
 std::string HudText() {
-  static const char* k[] = {"off", "top left", "top right", "bottom left", "bottom right"};
+  static const char* k[] = {"Off", "Top left", "Top right", "Bottom left", "Bottom right"};
   return k[g_hud.load() % 5];
 }
 
@@ -1154,11 +1166,28 @@ void GfxNext() {
 }
 std::string AaText() {
   const std::string a = IniGet("aa", "fxaa");
-  if (a == "fxaa_extreme") return "Strong";
-  if (a == "none") return "off";
+  if (a == "fxaa_extreme") return "FXAA High";
+  if (a == "none") return "Off";
   return "FXAA";
 }
-std::string IniOnOff(const char* key) { return IniGet(key, "0") == "1" ? "ON" : "off"; }
+std::string IniOnOff(const char* key) { return IniGet(key, "0") == "1" ? "On" : "Off"; }
+// Settings read only when the game starts: has one of these keys changed since then?
+struct StartKey { const char* key; const char* def; std::string value; };
+std::vector<StartKey>& StartKeys() {
+  static std::vector<StartKey> k = [] {
+    std::vector<StartKey> v = {{"picture", "sharp", ""}, {"aa", "fxaa", ""}, {"upscale", "bilinear", ""}, {"aniso", "5", ""},
+                               {"tearing", "0", ""}, {"mnk", "0", ""}, {"unlock", "0", ""}};
+    for (auto& e : v) e.value = IniGet(e.key, e.def);
+    return v;
+  }();
+  return k;
+}
+bool RestartNeeded(const std::string& keys) {
+  if (keys.empty()) return false;
+  for (const auto& e : StartKeys())
+    if ((" " + keys + " ").find(" " + std::string(e.key) + " ") != std::string::npos && IniGet(e.key, e.def) != e.value) return true;
+  return false;
+}
 
 // ---- live SDK settings (rex::cvar), kept in sws_cheats.cfg and re-applied at start ----
 // Muted is "mute all", or "mute in the background" while another window is in front; Menu::OnDraw re-checks it.
@@ -1192,7 +1221,7 @@ std::string UpscaleText() {
 }
 std::string AnisoText() {
   const std::string a = IniGet("aniso", "5");
-  return a == "4" ? "8x" : a == "3" ? "4x" : a == "0" ? "off" : "16x";
+  return a == "4" ? "8x" : a == "3" ? "4x" : a == "0" ? "Off" : "16x";
 }
 std::string MouseSensText() {
   char b[32]; std::snprintf(b, sizeof(b), "%.2gx", kMouseSens[g_mnk_sens.load() % int(std::size(kMouseSens))]); return b;
@@ -1202,7 +1231,7 @@ class Menu final : public rex::ui::ImGuiDialog {
  public:
   // The CONTROLS tab. Rebuilt when the button names change (the rows are named after the buttons).
   static std::vector<Item> ControlsItems() {
-    const char* next = " Takes effect the next time you start the game from SWS-Setup.exe or its desktop shortcut.";
+    const char* next = " Applies the next time you start the game from SWS-Setup.exe or its desktop shortcut.";
     std::vector<Item> v = {
       {"BUTTONS", nullptr, nullptr, ""},
       {"Button names", [] { g_labels = (g_labels.load() + 1) % 3; g_rebuild_controls = true; }, [] { return std::string(kLabelSet[std::clamp(g_labels.load(), 0, 2)]); },
@@ -1223,15 +1252,15 @@ class Menu final : public rex::ui::ImGuiDialog {
     }
     const std::vector<Item> rest = {
       {"KEYBOARD AND MOUSE", nullptr, nullptr, ""},
-      {"Keyboard and mouse as the controller", [] { IniSet("mnk", IniGet("mnk", "0") == "1" ? "0" : "1"); }, [] { return IniOnOff("mnk"); },
-       std::string("Plays with keyboard and mouse in place of a controller.") + next},
-      {"Mouse moves the camera", [] { g_mnk_mouse = !g_mnk_mouse; ApplyLive(); }, [] { return OnOff(g_mnk_mouse); },
+      {"Input device", [] { IniSet("mnk", IniGet("mnk", "0") == "1" ? "0" : "1"); }, [] { return std::string(IniGet("mnk", "0") == "1" ? "Keyboard + mouse" : "Controller"); },
+       std::string("What you play with: a controller, or keyboard and mouse in its place.") + next, "mnk"},
+      {"Mouse look", [] { g_mnk_mouse = !g_mnk_mouse; ApplyLive(); }, [] { return OnOff(g_mnk_mouse); },
        "With keyboard and mouse: the mouse works as the right stick (camera). Off: the right stick comes from keys only. "
        "Takes effect immediately."},
       {"Mouse sensitivity", [] { g_mnk_sens = (g_mnk_sens.load() + 1) % int(std::size(kMouseSens)); ApplyLive(); }, MouseSensText,
        "How far the camera turns for a mouse movement. Takes effect immediately."},
       {"ON SCREEN", nullptr, nullptr, ""},
-      {"Power controls on screen", [] { g_hud = (g_hud.load() + 1) % 5; }, HudText,
+      {"Show power buttons", [] { g_hud = (g_hud.load() + 1) % 5; }, HudText,
        "Shows the focus-power buttons in a corner of the screen. Use again to move it to another corner, or turn it off."},
         };
     v.insert(v.end(), rest.begin(), rest.end());
@@ -1239,7 +1268,8 @@ class Menu final : public rex::ui::ImGuiDialog {
   }
 
   explicit Menu(rex::ui::ImGuiDrawer* d) : ImGuiDialog(d) {
-    const char* next = " Takes effect the next time you start the game from SWS-Setup.exe or its desktop shortcut.";
+    StartKeys();   // remember what the game was started with
+    const char* next = " Applies the next time you start the game from SWS-Setup.exe or its desktop shortcut.";
     // Game settings first, cheats last.
     tabs_.push_back({"GAME", {
       {"PLAY", nullptr, nullptr, ""},
@@ -1248,7 +1278,7 @@ class Menu final : public rex::ui::ImGuiDialog {
                    "to $1,234,567, and every unlock, mountain and requirement check passes. Total respect is raised to "
                    "1,000,000. On the Target disc this opens the Target mountain (through Alaska), and Shaun gives "
                    "the Target board at the Target Chalet. Shop items still have to be bought. Skips the game's normal "
-                   "progression.") + next},
+                   "progression.") + next, "unlock"},
       {"FOLDERS", nullptr, nullptr, ""},
       {"Open the saves folder", [] { OpenFolder(rex::cvar::GetFlagByName("user_data_root")); }, nullptr,
        "Opens the folder with your saves and profile in Windows Explorer (behind the game). Copy it to back up your "
@@ -1264,45 +1294,45 @@ class Menu final : public rex::ui::ImGuiDialog {
       {"PICTURE", nullptr, nullptr, ""},
       {"Graphics preset", [] { GfxNext(); }, GfxText,
        std::string("Sets the rows below in one go. Balanced: 1440p. High: 4K with sharpening. Maximum: 5K shrunk to your "
-                   "screen, with sharpening, for very fast cards. Performance: 720p with AMD FSR.") + next},
+                   "screen, with sharpening, for very fast cards. Performance: 720p with AMD FSR.") + next, "picture aa upscale aniso"},
       {"Resolution", [] { IniCycle("picture", {"sharp", "ultra", "extreme", "fast"}); }, PictureText,
        std::string("Suggested graphics cards. Fast (720p, the console's own): GTX 1060 or RX 580. Sharp (1440p): RTX 2060 "
                    "or RX 6600. Ultra (4K): RTX 4070 or RX 7800 XT. Extreme (5K shrunk to your screen, the steadiest "
-                   "edges and shadows): RTX 5070 Ti or RX 9070 XT.") + next},
-      {"Edge smoothing", [] { IniCycle("aa", {"fxaa", "fxaa_extreme", "none"}); }, AaText,
-       std::string("Smooths jagged edges on the final picture. Strong smooths more but softens the image a little.") + next},
-      {"Sharpening filter", [] { IniCycle("upscale", {"bilinear", "cas", "fsr"}); }, UpscaleText,
+                   "edges and shadows): RTX 5070 Ti or RX 9070 XT.") + next, "picture"},
+      {"Anti-aliasing", [] { IniCycle("aa", {"fxaa", "fxaa_extreme", "none"}); }, AaText,
+       std::string("Smooths jagged edges on the final picture. FXAA High smooths more but softens the image a little.") + next, "aa"},
+      {"Upscaling / sharpening", [] { IniCycle("upscale", {"bilinear", "cas", "fsr"}); }, UpscaleText,
        std::string("How the finished picture is fitted to your screen. Standard is plain scaling. AMD CAS sharpens it. "
-                   "AMD FSR upscales with sharpening, which helps most when the resolution is lower than your screen's.") + next},
-      {"Texture sharpness", [] { IniCycle("aniso", {"5", "4", "3", "0"}); }, AnisoText,
-       std::string("Anisotropic filtering: keeps slopes and the snow sharp into the distance. 16x looks best; lower it only "
-                   "on a slow graphics card.") + next},
+                   "AMD FSR upscales with sharpening, which helps most when the resolution is lower than your screen's.") + next, "upscale"},
+      {"Anisotropic filtering", [] { IniCycle("aniso", {"5", "4", "3", "0"}); }, AnisoText,
+       std::string("Keeps slopes and the snow sharp into the distance. 16x looks best; lower it only "
+                   "on a slow graphics card.") + next, "aniso"},
       {"FRAME RATE", nullptr, nullptr, ""},
       {"Frame rate limit", [] { FpsNext(); }, FpsLimitText,
        "The most frames per second the game may run at. 120 is the default, because a late frame shows less than at 60. "
        "60 is the console's own rate. Takes effect immediately. Your PC may not reach the high numbers. If the game runs "
        "at the wrong speed, or tricks and landings feel wrong, go back to 60."},
-      {"Frame rate counter", [] { g_fps_show = !g_fps_show; }, [] { return OnOff(g_fps_show); },
+      {"Show FPS", [] { g_fps_show = !g_fps_show; }, [] { return OnOff(g_fps_show); },
        "Shows the frame rate and the longest frame of the last half second in the top right corner. Smooth play is a "
        "steady number with a short longest frame."},
       {"DISPLAY", nullptr, nullptr, ""},
-      {"V-sync", [] { IniSet("tearing", IniGet("tearing", "0") == "1" ? "0" : "1"); }, [] { return std::string(IniGet("tearing", "0") == "1" ? "off" : "ON"); },
+      {"V-sync", [] { IniSet("tearing", IniGet("tearing", "0") == "1" ? "0" : "1"); }, [] { return std::string(IniGet("tearing", "0") == "1" ? "Off" : "On"); },
        std::string("Shows only whole frames, so the picture doesn't tear when it moves sideways. It doesn't slow the game down: "
                    "the speed is set by Frame rate limit above. Turn it off only if your screen has G-Sync or FreeSync "
-                   "turned on.") + next},
-      {"Keep the 16:9 shape", [] { g_letterbox = !g_letterbox; ApplyLive(); }, [] { return OnOff(g_letterbox); },
-       "On: the picture keeps the game's 16:9 shape, with black bars on screens of another shape. Off: it is stretched "
-       "to fill the window. Takes effect immediately."},
+                   "turned on.") + next, "tearing"},
+      {"Aspect ratio", [] { g_letterbox = !g_letterbox; ApplyLive(); }, [] { return std::string(g_letterbox ? "16:9" : "Stretch to fill"); },
+       "16:9 keeps the game's own shape, with black bars on screens of another shape. Stretch to fill "
+       "uses the whole screen. Takes effect immediately."},
       {"ON SCREEN", nullptr, nullptr, ""},
-      {"Shader building indicator", [] { g_shader_overlay = (g_shader_overlay.load() + 1) % 3; }, ShaderOverlayText,
-       "Off / while building / always. A banner in the bottom-left corner while the game builds new graphics shaders "
-       "(they are kept for next time, so this happens less and less)."},
+      {"Show shader compiling", [] { g_shader_overlay = (g_shader_overlay.load() + 1) % 3; }, ShaderOverlayText,
+       "Off / while compiling / always. A banner in the bottom-left corner while the game compiles new graphics shaders. "
+       "They are kept for next time, so this happens less and less."},
     }});
     tabs_.push_back({"AUDIO", {
       {"SOUND", nullptr, nullptr, ""},
       {"Mute all sound", [] { g_mute = !g_mute; ApplyLive(); }, [] { return OnOff(g_mute); },
        "Silences the game. Takes effect immediately. For music and effects volume, use the game's own audio options."},
-      {"Mute when in the background", [] { g_mute_bg = !g_mute_bg; ApplyLive(); }, [] { return OnOff(g_mute_bg); },
+      {"Mute in background", [] { g_mute_bg = !g_mute_bg; ApplyLive(); }, [] { return OnOff(g_mute_bg); },
        "Silences the game while another window is in front, and brings the sound back when you return to it."},
     }});
     controls_tab_ = int(tabs_.size());
@@ -1311,7 +1341,7 @@ class Menu final : public rex::ui::ImGuiDialog {
       {"EVERYTHING", nullptr, nullptr, ""},
       {"Unlock everything", [] { UnlockEverything(); }, nullptr,
        "Sets your money to $9,999,999, unlocks all 13 locked items, gives all four focus powers and makes every item and "
-       "mountain check pass. Use it while you are on a mountain with your save loaded."},
+       "mountain available. Use it while you are on a mountain with your save loaded."},
       {"RESPECT", nullptr, nullptr, ""},
       {"Set respect to 1,000,000", [] { RespectSet(1000000u); }, RespectText,
        "Sets your total respect to 1,000,000. That is what Shaun asks for before he gives you the Target board: then "
@@ -1322,7 +1352,7 @@ class Menu final : public rex::ui::ImGuiDialog {
       {"Add $100,000", [] { MoneyAdd(100000.0f); }, MoneyText, "Adds $100,000 to the money you have now."},
       {"Set to $9,999,999", [] { MoneySet(9999999.0f); }, MoneyText, "Sets your money to $9,999,999."},
       {"FOCUS POWERS", nullptr, nullptr, ""},
-      {"Give all focus powers now", [] { GivePowers(); }, PowersText,
+      {"Give all focus powers now", [] { GivePowers(); }, PowersOwnedText,
        "Gives you all four focus powers (Power Shove, Speed Boost, Big Air and the fourth) on your save and on your rider."},
       {"Keep all focus powers", [] { g_keep_powers = !g_keep_powers; if (g_keep_powers) GivePowers(); }, [] { return OnOff(g_keep_powers); },
        "Gives the focus powers back whenever the game updates them, so they stay after loading or changing mountain."},
@@ -1340,22 +1370,21 @@ class Menu final : public rex::ui::ImGuiDialog {
       {"Riders on the mountain", [] { g_riders = g_riders.load() % 3 + 1; }, RidersText,
        "Normal / 2x / 3x as many free riders as the game would normally put on the mountain."},
       {"BOUNDARIES", nullptr, nullptr, ""},
-      {"No out-of-bounds countdown", [] { g_no_oob = !g_no_oob; }, [] { return OnOffBlocked(g_no_oob, g_oob_seen, g_oob_blocked); },
+      {"No out-of-bounds timer", [] { g_no_oob = !g_no_oob; }, [] { return OnOffBlocked(g_no_oob, g_oob_seen, g_oob_blocked); },
        "In challenges, leaving the course no longer starts the countdown that ends the challenge."},
-      {"Ignore kill / respawn", [] { g_no_death = !g_no_death; }, [] { return OnOffBlocked(g_no_death, g_death_seen, g_death_blocked); },
+      {"No forced respawn", [] { g_no_death = !g_no_death; }, [] { return OnOffBlocked(g_no_death, g_death_seen, g_death_blocked); },
        "Untested. Ignores the game's requests to make you fall and respawn (pits, leaving the world)."},
       {"UNLOCKS", nullptr, nullptr, ""},
-      {"Unlock all locked items now", [] { const LockInfo r = Locks(true, true); REXLOG_INFO("sws cheats: unlock all - {} of {} were locked", r.locked, r.slots); }, LocksText,
+      {"Unlock all items", [] { const LockInfo r = Locks(true, true); REXLOG_INFO("sws cheats: unlock all - {} of {} were locked", r.locked, r.slots); }, LocksText,
        "Unlocks the 13 items the game keeps locked (boards, outfits and gear) on the save you have loaded."},
-      {"Item checks always pass", [] { g_pass_items = !g_pass_items; }, [] { return OnOffSeen(g_pass_items, g_seen_items, g_false_items); },
-       "Whenever the game asks whether an item is unlocked, the answer is yes."},
-      {"EXPERIMENTAL", nullptr, nullptr, ""},
-      {"Mountain checks always pass", [] { g_pass_mountains = !g_pass_mountains; }, [] { return OnOffSeen(g_pass_mountains, g_seen_mountains, g_false_mountains); },
-       "Whenever the game asks whether a mountain is available, the answer is yes. May skip progression: use a save "
+      {"All items available", [] { g_pass_items = !g_pass_items; }, [] { return OnOffSeen(g_pass_items, g_seen_items, g_false_items); },
+       "Every item counts as unlocked in the shops, even if your save says it is locked."},
+      {"All mountains open", [] { g_pass_mountains = !g_pass_mountains; }, [] { return OnOffSeen(g_pass_mountains, g_seen_mountains, g_false_mountains); },
+       "Experimental. Every mountain counts as unlocked. May skip progression: use a save "
        "you don't mind changing."},
-      {"Requirement checks always pass", [] { g_pass_requirements = !g_pass_requirements; }, [] { return OnOffSeen(g_pass_requirements, g_seen_requirements, g_false_requirements); },
-       "Whenever the game asks whether a challenge or story requirement is met, the answer is yes. Together with the "
-       "other checks this opened the Target mountain. May skip progression: use a save you don't mind changing."},
+      {"Skip requirements", [] { g_pass_requirements = !g_pass_requirements; }, [] { return OnOffSeen(g_pass_requirements, g_seen_requirements, g_false_requirements); },
+       "Experimental. Every challenge and story requirement counts as met. Together with the "
+       "other two this opened the Target mountain. May skip progression: use a save you don't mind changing."},
     }});
     // Developer runs only (tools\run.ps1): this item stops every thread for a moment to read its stack.
     if (g_dev_log) {
@@ -1452,7 +1481,7 @@ class Menu final : public rex::ui::ImGuiDialog {
         ImGui::Dummy(ImVec2(w, h + fs * 0.9f));
       }
 
-      // Tabs: LB [ CHEATS  VIDEO  AUDIO  CONTROLS  GAME ] RB
+      // Tabs: LB [ GAME  VIDEO  AUDIO  CONTROLS  CHEATS ] RB
       {
         const ImVec2 p = ImGui::GetCursorScreenPos(); const float tfs = px * 1.4f, h = tfs * 1.5f;
         float x = p.x;
@@ -1501,6 +1530,12 @@ class Menu final : public rex::ui::ImGuiDialog {
           } else if (ImGui::IsItemHovered()) ldl->AddRectFilled(p, ImVec2(p.x + list_w - fs * 2.0f, p.y + h), IM_COL32(0, 0, 0, 28));
           const float ty = p.y + (h - fs) * 0.5f;
           ldl->AddText(ImVec2(p.x + fs * 0.8f, ty), on ? IM_COL32_WHITE : kInk, it.label.c_str());
+          if (RestartNeeded(it.ini)) {   // changed, but only read at start
+            const float tfs = fs * 0.62f, tx = p.x + fs * 1.4f + ImGui::CalcTextSize(it.label.c_str()).x;
+            const ImVec2 ts = TextSize(TextFont(), tfs, "RESTART NEEDED");
+            ldl->AddRectFilled(ImVec2(tx, p.y + h * 0.5f - tfs * 0.75f), ImVec2(tx + ts.x + tfs, p.y + h * 0.5f + tfs * 0.75f), IM_COL32(200, 60, 30, 255), tfs * 0.3f);
+            ldl->AddText(TextFont(), tfs, ImVec2(tx + tfs * 0.5f, p.y + (h - tfs) * 0.5f), IM_COL32_WHITE, "RESTART NEEDED");
+          }
           if (it.state) {   // short value on the row; the full text is in the panel
             std::string v = it.state();
             const size_t cut = v.find("   (");
@@ -1528,6 +1563,11 @@ class Menu final : public rex::ui::ImGuiDialog {
           ImGui::Dummy(ImVec2(1.0f, fs * 0.3f));
           ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kSmoke));
           ImGui::TextWrapped("Now: %s", it.state().c_str());
+          ImGui::PopStyleColor();
+        }
+        if (RestartNeeded(it.ini)) {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(IM_COL32(200, 60, 30, 255)));
+          ImGui::TextWrapped("Restart the game to use this.");
           ImGui::PopStyleColor();
         }
         ImGui::Dummy(ImVec2(1.0f, fs * 0.7f));
@@ -1612,7 +1652,7 @@ class Menu final : public rex::ui::ImGuiDialog {
     if (!fn) std::snprintf(text, sizeof(text), "SHADER STATUS NOT AVAILABLE (REBUILD THE SDK)");
     else if (recent) {
       static const char* dots[] = {"", ".", "..", "..."};
-      std::snprintf(text, sizeof(text), "BUILDING SHADERS%-3s  %llu READY", dots[int(t * 3.0) % 4], (unsigned long long)created);
+      std::snprintf(text, sizeof(text), "COMPILING SHADERS%-3s  %llu READY", dots[int(t * 3.0) % 4], (unsigned long long)created);
     } else std::snprintf(text, sizeof(text), "SHADERS READY: %llu", (unsigned long long)created);
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();

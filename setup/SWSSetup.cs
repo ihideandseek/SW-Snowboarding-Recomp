@@ -150,7 +150,7 @@ class SetupForm : Form
         shortcutCheck.Checked = true;
         body.Controls.Add(shortcutCheck, 0, row); body.SetColumnSpan(shortcutCheck, 3); row++;
 
-        bar.Dock = DockStyle.Fill; bar.Height = S(18); bar.Margin = new Padding(S(0), S(18), S(0), S(6));
+        bar.Dock = DockStyle.Fill; bar.Height = S(62); bar.Margin = new Padding(S(0), S(0), S(0), S(6));
         body.Controls.Add(bar, 0, row); body.SetColumnSpan(bar, 3); row++;
         status.AutoSize = true; status.ForeColor = Theme.Ink; status.BackColor = Theme.Paper; status.Font = new Font(Theme.Display, 15f);
         status.Text = "Pick your disc image, then press Install.";
@@ -694,6 +694,7 @@ class SetupForm : Form
         installBtn.Badge = busy ? "B" : "X"; installBtn.Invalidate();
         playBtn.Enabled = !busy && IsBuilt(InstallDir);
         foreach (Control c in new Control[] { isoBox, dirBox, toolsCheck, pictureBox, mnkCheck, unlockCheck }) c.Enabled = !busy;
+        bar.Riding = busy;
         UseWaitCursor = false;
     }
 
@@ -959,31 +960,72 @@ class FlatButton : Button
 // Progress: a grey brush track filled with black ink, a green edge where it's going.
 class SnowProgress : Control
 {
-    int value;
+    // A torn strip of paint that fills up, with a snowboarder riding its end. The rider sways while something is running,
+    // so a long step still looks alive.
+    int value; float phase;
+    readonly System.Windows.Forms.Timer sway = new System.Windows.Forms.Timer { Interval = 50 };
     public int Maximum = 1000;
-    public int Value { get { return value; } set { this.value = Math.Max(0, Math.Min(Maximum, value)); Invalidate(); } }
+    public int Value { get { return value; } set { this.value = Math.Max(0, Math.Min(Maximum, value)); sway.Enabled = this.value > 0 && this.value < Maximum && Riding; Invalidate(); } }
+    bool riding;
+    public bool Riding { get { return riding; } set { riding = value; Value = this.value; } }
+    float RiderRoom { get { return Height * 0.7f; } }   // above the strip
 
     public SnowProgress()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         BackColor = Theme.Paper;
+        sway.Tick += (o, e) => { phase += 0.14f; Invalidate(); };
     }
+
+    protected override void Dispose(bool disposing) { if (disposing) sway.Dispose(); base.Dispose(disposing); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Theme.Paper);
-        var track = new RectangleF(0, 0, Width - 1, Height - 1);
+        var track = new RectangleF(0, RiderRoom, Width - 1, Height - 1 - RiderRoom);
         using (var p = Theme.Brush(track, 9)) using (var b = new SolidBrush(Color.FromArgb(70, 60, 60, 60))) g.FillPath(b, p);
         float w = track.Width * value / Maximum;
-        if (w < 2) return;
-        var state = g.Save();
-        g.SetClip(new RectangleF(0, 0, w, Height));
-        using (var p = Theme.Brush(track, 9)) using (var b = new SolidBrush(Theme.Ink)) g.FillPath(b, p);
-        g.Restore(state);
-        using (var edge = new SolidBrush(Theme.PadA)) g.FillRectangle(edge, Math.Max(0, w - 4), track.Height * 0.2f, 4, track.Height * 0.6f);
+        if (w >= 2) {
+            var state = g.Save();
+            g.SetClip(new RectangleF(0, 0, w, Height));
+            using (var p = Theme.Brush(track, 9)) using (var b = new SolidBrush(Theme.Ink)) g.FillPath(b, p);
+            g.Restore(state);
+        }
+        if (value > 0) DrawRider(g, Math.Max(RiderRoom * 0.55f, Math.Min(w, Width - RiderRoom * 0.6f)), RiderRoom + track.Height * 0.06f, RiderRoom / 88f);
     }
+
+    // Drawn for this tool: a crouched rider, x / y = where the board touches the snow, k = pixels per unit (about 88 units tall).
+    void DrawRider(Graphics g, float x, float y, float k)
+    {
+        float lean = sway.Enabled ? (float)Math.Sin(phase) : 0f;
+        var state = g.Save();
+        g.TranslateTransform(x, y); g.ScaleTransform(k, k);
+        if (sway.Enabled)
+            using (var snow = new SolidBrush(Color.FromArgb(150, 150, 156, 160)))
+                for (int i = 0; i < 6; i++) {   // spray behind the board
+                    float t = (phase * 0.9f + i / 6f) % 1f, r = 4.5f * (1f - t);
+                    g.FillEllipse(snow, -36 - t * 34 - r, -4 - (float)Math.Sin(t * Math.PI) * (10 + 3 * (i % 3)) - r, 2 * r, 2 * r);
+                }
+        g.RotateTransform(4f + 3f * lean);
+        float dip = 2f * lean;
+        using (var board = Round(Theme.PadA, 7)) g.DrawBezier(board, -40, -9, -26, -2, 26, -2, 40, -9);
+        using (var limb = Round(Theme.Ink, 11)) {
+            g.DrawLines(limb, new[] { new PointF(-17, -9), new PointF(-22, -26), new PointF(-7, -37 + dip) });
+            g.DrawLines(limb, new[] { new PointF(16, -9), new PointF(15, -28), new PointF(-7, -37 + dip) });
+        }
+        using (var body = Round(Theme.Ink, 17)) g.DrawLine(body, -6, -41 + dip, 5, -59 + dip);
+        using (var arm = Round(Theme.Ink, 8)) {
+            g.DrawLines(arm, new[] { new PointF(6, -62 + dip), new PointF(22, -53 + dip), new PointF(37, -60 + dip - 3 * lean) });
+            g.DrawLines(arm, new[] { new PointF(2, -62 + dip), new PointF(-15, -61 + dip), new PointF(-29, -70 + dip + 3 * lean) });
+        }
+        using (var b = new SolidBrush(Theme.Ink)) g.FillEllipse(b, 5, -85 + dip, 18, 18);
+        using (var goggles = Round(Theme.PadA, 4)) g.DrawLine(goggles, 16, -77 + dip, 21, -76 + dip);
+        g.Restore(state);
+    }
+
+    static Pen Round(Color c, float w) { return new Pen(c, w) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }; }
 }
 
 

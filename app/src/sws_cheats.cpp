@@ -1286,9 +1286,10 @@ class Menu final : public rex::ui::ImGuiDialog {
        "Shows the frame rate and the longest frame of the last half second in the top right corner. Smooth play is a "
        "steady number with a short longest frame."},
       {"DISPLAY", nullptr, nullptr, ""},
-      {"Prevent screen tearing", [] { IniSet("tearing", IniGet("tearing", "0") == "1" ? "0" : "1"); }, [] { return std::string(IniGet("tearing", "0") == "1" ? "off" : "ON"); },
-       std::string("Shows only whole frames, so the picture doesn't split when it moves sideways. Turn it off only if your "
-                   "screen has G-Sync or FreeSync turned on.") + next},
+      {"V-sync", [] { IniSet("tearing", IniGet("tearing", "0") == "1" ? "0" : "1"); }, [] { return std::string(IniGet("tearing", "0") == "1" ? "off" : "ON"); },
+       std::string("Shows only whole frames, so the picture doesn't tear when it moves sideways. It doesn't slow the game down: "
+                   "the speed is set by Frame rate limit above. Turn it off only if your screen has G-Sync or FreeSync "
+                   "turned on.") + next},
       {"Keep the 16:9 shape", [] { g_letterbox = !g_letterbox; ApplyLive(); }, [] { return OnOff(g_letterbox); },
        "On: the picture keeps the game's 16:9 shape, with black bars on screens of another shape. Off: it is stretched "
        "to fill the window. Takes effect immediately."},

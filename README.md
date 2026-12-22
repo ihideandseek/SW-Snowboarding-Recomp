@@ -64,7 +64,7 @@ Press **Start + Back**, click both sticks, or press **F9** while playing.
 | Tab | What's in it |
 |---|---|
 | **Game** | Base game +, open the saves and logs folders, quit |
-| **Video** | Graphics presets, resolution up to 5K, sharpening, frame rate limit and counter, screen tearing |
+| **Video** | Graphics presets, resolution up to 5K, sharpening, frame rate limit and counter, V-sync |
 | **Audio** | Mute, and mute while the game is in the background |
 | **Controls** | Button layouts and remapping, with Xbox, PlayStation or Switch button names; keyboard and mouse |
 | **Cheats** | Money, respect, unlocks, focus powers, more riders and other extras |

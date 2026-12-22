@@ -127,7 +127,7 @@ class SetupForm : Form
         pictureRow.Controls.Add(pictureBox); pictureRow.Controls.Add(mnkCheck);
         body.Controls.Add(pictureRow, 0, row); body.SetColumnSpan(pictureRow, 3);
         row++;
-        Style(unlockCheck, "Base game +  (everything unlocked: boards, gear, focus powers, money and the Target mountain, on every start)");
+        Style(unlockCheck, "Base game +  (all boards and gear in the shops, money, focus powers and the Target mountain)");
         unlockCheck.Margin = new Padding(0, S(8), 0, 0);
         body.Controls.Add(unlockCheck, 0, row); body.SetColumnSpan(unlockCheck, 3);
         row++;
@@ -300,10 +300,13 @@ class SetupForm : Form
     string InstallDir { get { return dirBox.Text.Trim().TrimEnd('\\', '/'); } }
     bool IsBuilt(string dir) { return File.Exists(Path.Combine(dir, "sws_ready.txt")) && File.Exists(Path.Combine(dir, "Play.cmd")); }
 
+    static bool PlayedBefore(string dir) { return dir.Length > 0 && Directory.Exists(Path.Combine(dir, "userdata")); }
+
     void RefreshState()
     {
         bool built = InstallDir.Length > 0 && IsBuilt(InstallDir);
         playBtn.Enabled = built && proc == null;
+        unlockCheck.Visible = built || PlayedBefore(InstallDir);   // before the first install the window after it asks
         savesBtn.Enabled = InstallDir.Length > 0 && Directory.Exists(InstallDir);
         logsBtn.Enabled = InstallDir.Length > 0 && Directory.Exists(Path.Combine(InstallDir, "src", "logs"));
         if (proc == null) installBtn.Text = built ? "REBUILD" : "INSTALL";
@@ -490,6 +493,8 @@ class SetupForm : Form
             if (shortcutCheck.Checked) CreateShortcut(dir);
             RefreshState();
             AcceptButton = playBtn;
+            // Only the first time: once the game has been played, the Base game + tick holds the choice (a rebuild asks nothing).
+            if (PlayedBefore(dir)) { playBtn.Focus(); return; }
             using (var pick = new ModeDialog(unlockCheck.Checked))
             {
                 var r = pick.ShowDialog(this);
@@ -1073,7 +1078,7 @@ class ModeDialog : Form
         var basic = new Label { AutoSize = false, Location = new Point(S(30), S(80)), Size = new Size(S(560), S(48)), BackColor = Theme.Paper,
             Text = "BASE GAME - the normal game: earn money, unlock boards and gear, and work your way up." };
         var plus = new Label { AutoSize = false, Location = new Point(S(30), S(132)), Size = new Size(S(560), S(70)), BackColor = Theme.Paper,
-            Text = "BASE GAME + - everything unlocked from the start: all boards, gear and focus powers, and money. " +
+            Text = "BASE GAME + - everything available from the start: all boards and gear in the shops, the money to buy them, and all focus powers. " +
                    "On the Target Limited Edition disc it also opens the Target mountain. You can switch later with the Base game + tick." };
         var a = new FlatButton { Text = "BASE GAME", Badge = "A", Kind = FlatButton.Style.Accent, Size = new Size(S(240), S(54)), Location = new Point(S(30), S(232)) };
         var y = new FlatButton { Text = "BASE GAME +", Badge = "Y", Kind = FlatButton.Style.Primary, Size = new Size(S(260), S(54)), Location = new Point(S(330), S(232)) };

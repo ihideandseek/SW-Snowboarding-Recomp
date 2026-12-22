@@ -101,6 +101,12 @@
           "args": [
             "ultra"
           ]
+        },
+        {
+          "label": "Extreme (5K shrunk to your screen)",
+          "args": [
+            "extreme"
+          ]
         }
       ]
     },

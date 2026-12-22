@@ -61,6 +61,7 @@ class SetupForm : Form
     readonly CheckBox unlockCheck = new CheckBox();
     string aaSetting = "fxaa";   // edge smoothing; set from the in-game recomp menu (VIDEO tab), kept here
     string upscaleSetting = "bilinear";   // final picture filter: bilinear / cas / fsr (in-game menu, VIDEO)
+    string depthSetting = "0";            // precise shadows (in-game menu, VIDEO)
     string anisoSetting = "5";            // texture filtering 0..5 (in-game menu, VIDEO)
     readonly Label toolsState = new Label();
     LinkLabel licLink;
@@ -117,7 +118,7 @@ class SetupForm : Form
         pictureBox.DropDownStyle = ComboBoxStyle.DropDownList;
         pictureBox.FlatStyle = FlatStyle.Flat;
         pictureBox.BackColor = Color.White; pictureBox.ForeColor = Theme.Ink; pictureBox.Font = new Font("Segoe UI", 10f);
-        pictureBox.Items.AddRange(new object[] { "Sharp  -  1440p + FXAA", "Fast  -  720p, for slower graphics cards", "Ultra  -  4K (2160p) + FXAA, for fast graphics cards" });
+        pictureBox.Items.AddRange(new object[] { "Sharp  -  1440p + FXAA", "Fast  -  720p, for slower graphics cards", "Ultra  -  4K (2160p) + FXAA, for fast graphics cards", "Extreme  -  5K shrunk to your screen, for very fast graphics cards" });
         pictureBox.SelectedIndex = 0;
         pictureBox.Width = S(380); pictureBox.DropDownWidth = S(480); pictureBox.Margin = new Padding(S(0), S(2), S(20), S(2));
         Style(mnkCheck, "Keyboard + mouse as the controller");
@@ -236,12 +237,14 @@ class SetupForm : Form
         else isoBox.Text = FindIso() ?? "";
         if (kv.TryGetValue("picture", out v) && v == "fast") pictureBox.SelectedIndex = 1;
         if (kv.TryGetValue("picture", out v) && v == "ultra") pictureBox.SelectedIndex = 2;
+        if (kv.TryGetValue("picture", out v) && v == "extreme") pictureBox.SelectedIndex = 3;
         if (kv.TryGetValue("tools", out v) && v == "1") toolsCheck.Checked = true;
         if (kv.TryGetValue("mnk", out v) && v == "1") mnkCheck.Checked = true;
         if (kv.TryGetValue("unlock", out v) && v == "1") unlockCheck.Checked = true;
         if (kv.TryGetValue("aa", out v) && (v == "fxaa" || v == "fxaa_extreme" || v == "none")) aaSetting = v;
         if (kv.TryGetValue("upscale", out v) && (v == "bilinear" || v == "cas" || v == "fsr")) upscaleSetting = v;
         if (kv.TryGetValue("aniso", out v) && v.Length == 1 && v[0] >= '0' && v[0] <= '5') anisoSetting = v;
+        if (kv.TryGetValue("depth", out v) && (v == "0" || v == "1")) depthSetting = v;
     }
 
     void ReloadPlaySettings()
@@ -249,12 +252,13 @@ class SetupForm : Form
         var kv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try { foreach (var l in File.ReadAllLines(settingsFile)) { int i = l.IndexOf('='); if (i > 0) kv[l.Substring(0, i)] = l.Substring(i + 1); } } catch { return; }
         string v;
-        if (kv.TryGetValue("picture", out v)) pictureBox.SelectedIndex = v == "fast" ? 1 : v == "ultra" ? 2 : 0;
+        if (kv.TryGetValue("picture", out v)) pictureBox.SelectedIndex = v == "fast" ? 1 : v == "ultra" ? 2 : v == "extreme" ? 3 : 0;
         if (kv.TryGetValue("mnk", out v)) mnkCheck.Checked = v == "1";
         if (kv.TryGetValue("unlock", out v)) unlockCheck.Checked = v == "1";
         if (kv.TryGetValue("aa", out v) && (v == "fxaa" || v == "fxaa_extreme" || v == "none")) aaSetting = v;
         if (kv.TryGetValue("upscale", out v) && (v == "bilinear" || v == "cas" || v == "fsr")) upscaleSetting = v;
         if (kv.TryGetValue("aniso", out v) && v.Length == 1 && v[0] >= '0' && v[0] <= '5') anisoSetting = v;
+        if (kv.TryGetValue("depth", out v) && (v == "0" || v == "1")) depthSetting = v;
     }
 
     void SaveSettings()
@@ -262,7 +266,7 @@ class SetupForm : Form
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(settingsFile));
             File.WriteAllLines(settingsFile, new[] { "dir=" + dirBox.Text.Trim(), "iso=" + isoBox.Text.Trim(),
-                "picture=" + Preset, "tools=" + (toolsCheck.Checked ? "1" : "0"), "mnk=" + (mnkCheck.Checked ? "1" : "0"), "unlock=" + (unlockCheck.Checked ? "1" : "0"), "aa=" + aaSetting, "upscale=" + upscaleSetting, "aniso=" + anisoSetting });
+                "picture=" + Preset, "tools=" + (toolsCheck.Checked ? "1" : "0"), "mnk=" + (mnkCheck.Checked ? "1" : "0"), "unlock=" + (unlockCheck.Checked ? "1" : "0"), "aa=" + aaSetting, "upscale=" + upscaleSetting, "aniso=" + anisoSetting, "depth=" + depthSetting });
         } catch { }
     }
 
@@ -292,7 +296,7 @@ class SetupForm : Form
         return Path.Combine(root, "SWS Recomp");
     }
 
-    string Preset { get { return pictureBox.SelectedIndex == 1 ? "fast" : pictureBox.SelectedIndex == 2 ? "ultra" : "sharp"; } }
+    string Preset { get { return pictureBox.SelectedIndex == 1 ? "fast" : pictureBox.SelectedIndex == 2 ? "ultra" : pictureBox.SelectedIndex == 3 ? "extreme" : "sharp"; } }
     string InstallDir { get { return dirBox.Text.Trim().TrimEnd('\\', '/'); } }
     bool IsBuilt(string dir) { return File.Exists(Path.Combine(dir, "sws_ready.txt")) && File.Exists(Path.Combine(dir, "Play.cmd")); }
 
@@ -538,11 +542,12 @@ class SetupForm : Form
         // The same switches Play.cmd passes (picture scale, music diagnostics off, saves beside the install), plus the
         // keyboard option, which Play.cmd has no argument for.
         var args = new StringBuilder("-NoProfile -ExecutionPolicy Bypass -File ").Append(Quote(run));
-        args.Append(" -Scale ").Append(Preset == "fast" ? "1" : Preset == "ultra" ? "3" : "2").Append(" -NoXmaDiag");
+        args.Append(" -Scale ").Append(Preset == "fast" ? "1" : Preset == "ultra" ? "3" : Preset == "extreme" ? "4" : "2").Append(" -NoXmaDiag");
         args.Append(" -UserData ").Append(Quote(Path.Combine(dir, "userdata")));
         if (mnkCheck.Checked) args.Append(" -Mnk");
         args.Append(" -Aa ").Append(aaSetting);
         args.Append(" -Upscale ").Append(upscaleSetting).Append(" -Aniso ").Append(anisoSetting);
+        if (depthSetting == "1") args.Append(" -PreciseDepth");
         if (unlockCheck.Checked) args.Append(" -Cheat money,respect,unlock,powers,items,mtn,req");   // the cheat menu's 'unlock everything', on every start
         try {
             Process.Start(new ProcessStartInfo("powershell.exe", args.ToString()) {

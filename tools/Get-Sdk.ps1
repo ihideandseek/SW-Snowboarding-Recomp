@@ -48,7 +48,7 @@ function Repair-Symlinks([string]$root) {
 }
 
 # sws: with -OwnSdk this repo keeps its OWN SDK copy: tfu patch + tools\Patch-SdkRptr.ps1 + tools\Patch-SdkXma.ps1 (the TFU2 copy is left alone)
-$SdkRev = '6-sws3'   # bump when tools\Patch-SdkRptr.ps1 gains an edit: forces an incremental SDK rebuild
+$SdkRev = '6-sws4'   # bump when tools\Patch-SdkRptr.ps1 gains an edit: forces an incremental SDK rebuild
 $RptrBuilt = Join-Path $Dest '.tfu2_rptr_built'
 $haveRev = if (Test-Path $RptrBuilt) { (Get-Content $RptrBuilt -TotalCount 1).Trim() } else { '' }
 if ((Test-Path $Done) -and $haveRev -eq $SdkRev) { Write-Host "SDK already built: $Dest"; exit 0 }
@@ -102,6 +102,9 @@ try {
     Step 'sws shader status export'
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Repo 'tools\Patch-SdkShaderStatus.ps1') -Sdk $Dest
     if ($LASTEXITCODE -eq 1) { Stop-With 'tools\Patch-SdkShaderStatus.ps1 could not be applied.' }
+    Step 'sws graphics patch (CAS / FSR filters, even frame clock, frame stats)'
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Repo 'tools\Patch-SdkGraphics.ps1') -Sdk $Dest
+    if ($LASTEXITCODE -eq 1) { Stop-With 'tools\Patch-SdkGraphics.ps1 could not be applied.' }
     . (Join-Path $Repo 'tools\vsenv.ps1')   # Visual Studio environment + clang 20+ (throws with a clear message if missing)
     $ErrorActionPreference = 'Continue'
     Step 'configure'

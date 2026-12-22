@@ -1,5 +1,5 @@
 @echo off
-rem Starts the built game. Arguments, any order: sharp (default), fast or ultra (picture preset); unlock (unlock everything:
+rem Starts the built game. Arguments, any order: sharp (default), fast, ultra or extreme (picture preset); unlock (unlock everything:
 rem all items, focus powers and money, applied on every start).
 setlocal
 set "SRC=%~dp0src"

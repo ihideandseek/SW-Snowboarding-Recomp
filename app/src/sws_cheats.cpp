@@ -134,7 +134,9 @@ std::atomic<uint32_t> g_false_items{0}, g_false_mountains{0}, g_false_requiremen
 std::atomic<uint32_t> g_rider_focus{0};          // the local rider's FocusComponent (learned in the sub_827E0B68 hook)
 std::atomic<uint32_t> g_focus_syncs{0};
 std::atomic<bool> g_no_oob{false}, g_no_death{false};
-std::atomic<bool> g_vsync{true}, g_mute{false}, g_mute_bg{false}, g_letterbox{true}, g_mnk_mouse{false};   // live SDK settings
+std::atomic<int> g_fps_mode{0};                    // 0 original, 1 double, 2 unlimited (the vblank clock the game waits for)
+std::atomic<bool> g_fps_show{false};               // frame rate counter, top right
+std::atomic<bool> g_mute{false}, g_mute_bg{false}, g_letterbox{true}, g_mnk_mouse{false};   // live SDK settings
 std::atomic<int> g_mnk_sens{2};                   // index into kMouseSens
 
 // ---- button remapping (CONTROLS tab) ----
@@ -844,7 +846,7 @@ struct Setting { const char* key; std::atomic<bool>* flag; };
 const Setting kSettings[] = {{"keep_powers", &g_keep_powers}, {"full_focus", &g_full_focus}, {"pass_items", &g_pass_items},
                              {"pass_mountains", &g_pass_mountains}, {"pass_requirements", &g_pass_requirements},
                              {"no_oob", &g_no_oob}, {"no_death", &g_no_death}, {"boost_hold", &g_boost_hold},
-                             {"vsync", &g_vsync}, {"mute", &g_mute}, {"mute_bg", &g_mute_bg}, {"letterbox", &g_letterbox},
+                             {"fps_show", &g_fps_show}, {"mute", &g_mute}, {"mute_bg", &g_mute_bg}, {"letterbox", &g_letterbox},
                              {"mnk_mouse", &g_mnk_mouse}};
 std::string SettingsPath() {
   char exe[MAX_PATH] = {}; GetModuleFileNameA(nullptr, exe, MAX_PATH);
@@ -863,6 +865,7 @@ void SettingsLoad() {
     if (k == "boost") { g_boost = (v >= 0 && v <= 2) ? v : 0; ++n; continue; }
     if (k == "riders") { g_riders = (v >= 1 && v <= 3) ? v : 1; ++n; continue; }
     if (k == "push") { g_push_power = (v >= 0 && v <= 2) ? v : 0; ++n; continue; }
+    if (k == "fps") { g_fps_mode = (v >= 0 && v <= 2) ? v : 0; ++n; continue; }
     if (k == "shaders") { g_shader_overlay = (v >= 0 && v <= 2) ? v : 1; ++n; continue; }
     if (k == "mnk_sens") { g_mnk_sens = (v >= 0 && v < int(std::size(kMouseSens))) ? v : 2; ++n; continue; }
     for (const auto& s : kSettings) if (k == s.key) { *s.flag = v != 0; ++n; }
@@ -877,6 +880,7 @@ void SettingsSave() {
   f << "boost=" << g_boost.load() << '\n';
   f << "riders=" << g_riders.load() << '\n';
   f << "push=" << g_push_power.load() << '\n';
+  f << "fps=" << g_fps_mode.load() << '\n';
   f << "shaders=" << g_shader_overlay.load() << '\n';
   f << "mnk_sens=" << g_mnk_sens.load() << '\n';
   f << "remap=" << RemapString() << '\n';
@@ -917,6 +921,23 @@ PipelineStatusFn PipelineStatus() {
     return PipelineStatusFn(nullptr);
   }();
   return fn;
+}
+
+// The game's own frame rate over the last half second and its longest frame (tools\Patch-SdkGraphics.ps1 exports it).
+using FrameStatsFn = int (*)(float*, float*);
+bool FrameStats(float* fps, float* worst) {
+  static const FrameStatsFn fn = [] {
+    HMODULE h = GetModuleHandleA("rexgpu-xenos.dll");
+    return h ? reinterpret_cast<FrameStatsFn>(GetProcAddress(h, "sws_frame_stats")) : FrameStatsFn(nullptr);
+  }();
+  return fn && fn(fps, worst) != 0;
+}
+std::string FpsModeText() {
+  static const char* k[] = {"Original", "Double", "Unlimited"};
+  char t[64]; float fps = 0.0f, worst = 0.0f;
+  if (!FrameStats(&fps, &worst)) return k[g_fps_mode.load() % 3];
+  std::snprintf(t, sizeof(t), "%s   (now %.0f fps)", k[g_fps_mode.load() % 3], fps);
+  return t;
 }
 
 std::string HudText() {
@@ -1097,7 +1118,27 @@ std::string PictureText() {
   const std::string p = IniGet("picture", "sharp");
   if (p == "fast") return "Fast - 720p";
   if (p == "ultra") return "Ultra - 4K";
+  if (p == "extreme") return "Extreme - 5K";
   return "Sharp - 1440p";
+}
+// One-press graphics presets: they set the VIDEO rows below them.
+struct GfxPreset { const char* name; const char* picture; const char* aa; const char* upscale; const char* aniso; const char* depth; };
+constexpr GfxPreset kGfx[] = {
+  {"Balanced", "sharp", "fxaa", "bilinear", "5", "0"},
+  {"High", "ultra", "fxaa", "cas", "5", "0"},
+  {"Maximum", "extreme", "fxaa", "cas", "5", "1"},
+  {"Performance", "fast", "fxaa", "fsr", "3", "0"},
+};
+int GfxCurrent() {
+  for (int i = 0; i < int(std::size(kGfx)); ++i)
+    if (IniGet("picture", "sharp") == kGfx[i].picture && IniGet("aa", "fxaa") == kGfx[i].aa && IniGet("upscale", "bilinear") == kGfx[i].upscale &&
+        IniGet("aniso", "5") == kGfx[i].aniso && IniGet("depth", "0") == kGfx[i].depth) return i;
+  return -1;
+}
+std::string GfxText() { const int i = GfxCurrent(); return i < 0 ? "Custom" : kGfx[i].name; }
+void GfxNext() {
+  const GfxPreset& p = kGfx[(GfxCurrent() + 1) % int(std::size(kGfx))];
+  IniSet("picture", p.picture); IniSet("aa", p.aa); IniSet("upscale", p.upscale); IniSet("aniso", p.aniso); IniSet("depth", p.depth);
 }
 std::string AaText() {
   const std::string a = IniGet("aa", "fxaa");
@@ -1116,7 +1157,9 @@ void ApplyMute() {
   if (g_muted_now.exchange(want) != want) rex::cvar::SetFlagByName("audio_mute", want ? "true" : "false");
 }
 void ApplyLive() {
-  rex::cvar::SetFlagByName("vsync", g_vsync.load() ? "true" : "false");
+  const int fps = g_fps_mode.load();   // sws_vblank_hz: tools\Patch-SdkGraphics.ps1
+  rex::cvar::SetFlagByName("sws_vblank_hz", fps == 1 ? "120" : "60");
+  rex::cvar::SetFlagByName("vsync", fps == 2 ? "false" : "true");
   rex::cvar::SetFlagByName("present_letterbox", g_letterbox.load() ? "true" : "false");
   rex::cvar::SetFlagByName("mnk_mouse", g_mnk_mouse.load() ? "true" : "false");
   rex::cvar::SetFlagByName("mnk_sensitivity", std::to_string(kMouseSens[g_mnk_sens.load() % int(std::size(kMouseSens))]));
@@ -1207,8 +1250,12 @@ class Menu final : public rex::ui::ImGuiDialog {
     }});
     tabs_.push_back({"VIDEO", {
       {"PICTURE", nullptr, nullptr, ""},
-      {"Resolution", [] { IniCycle("picture", {"sharp", "ultra", "fast"}); }, PictureText,
-       std::string("Sharp renders 1440p (4x the console's pixels). Ultra renders 4K (9x), for fast graphics cards. Fast is "
+      {"Graphics preset", [] { GfxNext(); }, GfxText,
+       std::string("Sets the rows below in one go. Balanced: 1440p. High: 4K with sharpening. Maximum: 5K shrunk to your "
+                   "screen, sharpening and precise shadows, for very fast cards. Performance: 720p with AMD FSR.") + next},
+      {"Resolution", [] { IniCycle("picture", {"sharp", "ultra", "extreme", "fast"}); }, PictureText,
+       std::string("Sharp renders 1440p (4x the console's pixels). Ultra renders 4K (9x), for fast graphics cards. Extreme "
+                   "renders 5K (16x) and shrinks it, the steadiest edges and shadows. Fast is "
                    "the console's 720p, for slower ones.") + next},
       {"Edge smoothing", [] { IniCycle("aa", {"fxaa", "fxaa_extreme", "none"}); }, AaText,
        std::string("Smooths jagged edges on the final picture. FXAA extreme smooths more but softens the image a little.") + next},
@@ -1218,10 +1265,18 @@ class Menu final : public rex::ui::ImGuiDialog {
       {"Texture sharpness", [] { IniCycle("aniso", {"5", "4", "3", "0"}); }, AnisoText,
        std::string("Anisotropic filtering: keeps slopes and the snow sharp into the distance. 16x looks best; lower it only "
                    "on a slow graphics card.") + next},
+      {"Precise shadows", [] { IniSet("depth", IniGet("depth", "0") == "1" ? "0" : "1"); }, [] { return IniOnOff("depth"); },
+       std::string("Keeps depth at the console's exact precision, which can steady flickering shadow edges. Costs some "
+                   "speed. The first start after changing it builds shaders again.") + next},
+      {"FRAME RATE", nullptr, nullptr, ""},
+      {"Frame rate", [] { g_fps_mode = (g_fps_mode.load() + 1) % 3; ApplyLive(); }, FpsModeText,
+       "Original: the console's timing. Double: twice that. Unlimited: as fast as your PC can. Takes effect immediately. "
+       "Double and Unlimited are experimental: if the game runs too fast, or tricks and landings feel wrong, go back to "
+       "Original."},
+      {"Frame rate counter", [] { g_fps_show = !g_fps_show; }, [] { return OnOff(g_fps_show); },
+       "Shows the frame rate and the longest frame of the last half second in the top right corner. Smooth play is a "
+       "steady number with a short longest frame."},
       {"DISPLAY", nullptr, nullptr, ""},
-      {"V-sync", [] { g_vsync = !g_vsync; ApplyLive(); }, [] { return OnOff(g_vsync); },
-       "Waits for your screen's refresh, so the picture doesn't tear. Takes effect immediately. Turning it off can "
-       "make the game run unevenly."},
       {"Keep the 16:9 shape", [] { g_letterbox = !g_letterbox; ApplyLive(); }, [] { return OnOff(g_letterbox); },
        "On: the picture keeps the game's 16:9 shape, with black bars on screens of another shape. Off: it is stretched "
        "to fill the window. Takes effect immediately."},
@@ -1328,6 +1383,7 @@ class Menu final : public rex::ui::ImGuiDialog {
     ApplyMute();
     if (g_rebuild_controls.exchange(false) && controls_tab_ >= 0) tabs_[controls_tab_].items = ControlsItems();
     DrawHud();
+    DrawFps();
     DrawShaderIndicator();
     if (!open) return;
 
@@ -1487,6 +1543,26 @@ class Menu final : public rex::ui::ImGuiDialog {
     ImGui::PopStyleVar(4);
     ImGui::PopStyleColor(2);
     if (run >= 0 && selectable(run)) { items[run].run(); SettingsSave(); }
+  }
+
+  // Frame rate counter, top right of the 16:9 picture.
+  void DrawFps() {
+    float fps = 0.0f, worst = 0.0f;
+    if (!g_fps_show.load() || !FrameStats(&fps, &worst)) return;
+    char text[64]; std::snprintf(text, sizeof(text), "%.0f FPS   longest %.0f ms", fps, worst);
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    float x0 = vp->WorkPos.x, y0 = vp->WorkPos.y, w = vp->WorkSize.x, h = vp->WorkSize.y;
+    if (w <= 0.0f || h <= 0.0f) return;
+    if (w * 9.0f > h * 16.0f) { const float pw = h * 16.0f / 9.0f; x0 += (w - pw) * 0.5f; w = pw; }
+    else { const float ph = w * 9.0f / 16.0f; y0 += (h - ph) * 0.5f; h = ph; }
+    const float fs = std::clamp(h * 0.022f, 13.0f, 48.0f), m = fs * 1.5f;
+    ImGui::PushFont(TextFont(), fs);
+    const float tw = ImGui::CalcTextSize(text).x;
+    ImGui::PopFont();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const ImVec2 p(x0 + w - m - tw - fs, y0 + m);
+    dl->AddRectFilled(p, ImVec2(p.x + tw + fs, p.y + fs * 1.5f), IM_COL32(16, 16, 16, 190));
+    dl->AddText(TextFont(), fs, ImVec2(p.x + fs * 0.5f, p.y + fs * 0.25f), IM_COL32_WHITE, text);
   }
 
   // Bottom-left banner while the GPU builds shaders/pipelines (new effects compile in the background, and the cache keeps

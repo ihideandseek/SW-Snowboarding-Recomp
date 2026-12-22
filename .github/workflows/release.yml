@@ -20,10 +20,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file - <<'NOTES'
-          Shaun White Snowboarding (Xbox 360) PC recompilation, for the retail and Target Limited Edition discs.
+          Play Shaun White Snowboarding (Xbox 360) on your PC, from your own retail or Target Limited Edition disc.
 
-          - **RecompLauncher:** add the game and give it your own disc image (.iso). Setup builds the game on your PC.
-          - **Without RecompLauncher:** download `SW-Snowboarding-Recomp-…-setup-tool-Windows-x64.exe`, run it, pick your disc image and press Install.
+          **Download `SW-Snowboarding-Recomp-…-setup-tool-Windows-x64.exe`**, run it, pick your disc image and press Install. It builds the game on your PC.
 
-          No game files are included: you need your own disc. Windows 10/11 x64 with AVX2, about 15 GB free.
+          - Both discs supported, including the Target mountain
+          - Up to 5K, frame rate limit up to 240 or unlimited, V-sync, anti-aliasing and upscaling
+          - In-game menu: Start + Back, both sticks, or F9
+          - Button remapping with Xbox, PlayStation or Switch names, plus keyboard and mouse
+          - Base game, or Base game + with everything in the shops from the start
+          - Saves are backed up automatically and survive updates and reinstalls
+
+          **You need** your own disc as an `.iso`, Windows 10 or 11 (64-bit), a processor with AVX2, and about 15 GB free (about 10 GB more if the build tools have to be installed). No game files are included.
+
+          The setup tool isn't code-signed, so Windows may show a SmartScreen warning the first time.
+
+          The `Windows-x64.zip` is for RecompLauncher or installing by hand. Known issues are on the [project page](https://github.com/ihideandseek/SW-Snowboarding-Recomp#help).
+
+          Built on DuckyNerdball's [sws-recomp-release](https://github.com/DuckyNerdball/sws-recomp-release) and the ReXGlue SDK.
           NOTES

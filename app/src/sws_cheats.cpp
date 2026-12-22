@@ -135,7 +135,7 @@ std::atomic<uint32_t> g_false_items{0}, g_false_mountains{0}, g_false_requiremen
 std::atomic<uint32_t> g_rider_focus{0};          // the local rider's FocusComponent (learned in the sub_827E0B68 hook)
 std::atomic<uint32_t> g_focus_syncs{0};
 std::atomic<bool> g_no_oob{false}, g_no_death{false};
-std::atomic<int> g_fps_limit{60};                  // frames per second, 0 = unlimited (the vblank clock the game waits for)
+std::atomic<int> g_fps_limit{120};                 // frames per second, 0 = unlimited (the vblank clock the game waits for)
 constexpr int kFpsLimits[] = {60, 90, 120, 144, 165, 240, 0, 30};
 std::atomic<double> g_dlc_msg_t{-1.0e9};           // when the game's downloadable content button was last pressed
 std::atomic<bool> g_fps_show{false};               // frame rate counter, top right
@@ -868,8 +868,8 @@ void SettingsLoad() {
     if (k == "boost") { g_boost = (v >= 0 && v <= 2) ? v : 0; ++n; continue; }
     if (k == "riders") { g_riders = (v >= 1 && v <= 3) ? v : 1; ++n; continue; }
     if (k == "push") { g_push_power = (v >= 0 && v <= 2) ? v : 0; ++n; continue; }
-    if (k == "fps") { g_fps_limit = v == 1 ? 120 : v == 2 ? 0 : 60; ++n; continue; }   // builds before the numbers: original / double / unlimited
-    if (k == "fps_limit") { g_fps_limit = std::find(std::begin(kFpsLimits), std::end(kFpsLimits), v) != std::end(kFpsLimits) ? v : 60; ++n; continue; }
+    if (k == "fps") { g_fps_limit = v == 2 ? 0 : 120; ++n; continue; }   // builds before the numbers: original / double / unlimited
+    if (k == "fps_limit") { g_fps_limit = std::find(std::begin(kFpsLimits), std::end(kFpsLimits), v) != std::end(kFpsLimits) ? v : 120; ++n; continue; }
     if (k == "shaders") { g_shader_overlay = (v >= 0 && v <= 2) ? v : 1; ++n; continue; }
     if (k == "mnk_sens") { g_mnk_sens = (v >= 0 && v < int(std::size(kMouseSens))) ? v : 2; ++n; continue; }
     for (const auto& s : kSettings) if (k == s.key) { *s.flag = v != 0; ++n; }
@@ -1279,9 +1279,9 @@ class Menu final : public rex::ui::ImGuiDialog {
                    "on a slow graphics card.") + next},
       {"FRAME RATE", nullptr, nullptr, ""},
       {"Frame rate limit", [] { FpsNext(); }, FpsLimitText,
-       "The most frames per second the game may run at. 60 is the console's own rate. Takes effect immediately. The other "
-       "numbers are experimental, and your PC may not reach the high ones: if the game runs at the wrong speed, or tricks "
-       "and landings feel wrong, go back to 60."},
+       "The most frames per second the game may run at. 120 is the default, because a late frame shows less than at 60. "
+       "60 is the console's own rate. Takes effect immediately. Your PC may not reach the high numbers. If the game runs "
+       "at the wrong speed, or tricks and landings feel wrong, go back to 60."},
       {"Frame rate counter", [] { g_fps_show = !g_fps_show; }, [] { return OnOff(g_fps_show); },
        "Shows the frame rate and the longest frame of the last half second in the top right corner. Smooth play is a "
        "steady number with a short longest frame."},

@@ -18,6 +18,8 @@
 #   -UserData <dir>  keep saves and settings in this folder instead of run\userdata (the launcher package uses it)
 #   -Extra ...       extra switches passed straight to the game
 #   -Upscale x       final picture filter: bilinear (default), cas (AMD sharpening) or fsr (AMD FidelityFX upscaling)
+#   -Tearing         show frames the moment they are done, even in the middle of a screen refresh: for variable refresh
+#                    rate screens (G-Sync / FreeSync). Without it frames never tear.
 #   -PreciseDepth    ignored (2026-12-21: the driver refuses the depth-only pipelines it needs, so parts of the picture went missing)
 #   -Aniso 0..5      texture filtering: 0 off, 3 = 4x, 4 = 8x, 5 = 16x anisotropic (default)
 #   -Cheat list      cheats applied on every start, as SWS_CHEAT: money,respect,unlock,powers,items,mtn,req is Base game + (unlock everything)
@@ -25,7 +27,7 @@
 param([int]$Scale = 2, [ValidateSet('none','fxaa','fxaa_extreme')][string]$Aa = 'fxaa', [string]$Profile = '', [ValidateSet('none','fast','some','full')][string]$Readback = 'none',
       [switch]$Rov, [switch]$NoRptr, [switch]$Mnk, [switch]$GpuDebug, [switch]$Diag, [switch]$NoXmaDiag, [switch]$AudioDiag, [switch]$NoXmaFix, [switch]$NoXmaCarry, [switch]$NoDareFix, [string]$UserData = '', [string[]]$Extra = @(), [string]$Cheat = '',
       [ValidateSet('bilinear','cas','fsr')][string]$Upscale = 'bilinear', [ValidateRange(0,5)][int]$Aniso = 5,
-      [switch]$PreciseDepth)
+      [switch]$PreciseDepth, [switch]$Tearing)
 $Repo = Split-Path -Parent $PSScriptRoot
 $t    = Get-Date -Format 'yyyyMMdd_HHmmss'
 $exe  = Join-Path $Repo 'app\out\build\win-amd64-relwithdebinfo\sws.exe'
@@ -38,6 +40,9 @@ $a = @('--gpu_plugin','xenos','--game_data_root',(Join-Path $Repo 'game'),'--log
        # Bigger texture cache (SDK default 384 / 768 MB): at 2x-3x resolution textures in view may be thrown out and
        # reloaded (suspected cause of the blinking bindings and some hitches). Any card the higher picture settings make sense on has the memory.
        "--texture_cache_memory_limit_soft=1024", "--texture_cache_memory_limit_hard=2048", '--user_data_root', $udr) + $Extra
+# The SDK presents with DXGI_PRESENT_ALLOW_TEARING unless told not to. Off, the newest finished frame is shown at each
+# refresh: no tearing, and the game still does not wait for the screen.
+if (-not $Tearing) { $a += @('--d3d12_allow_variable_refresh_rate_and_tearing=false') }
 # Always note long frames and the frame rate in the log (a line per event), so a stutter can be looked up afterwards.
 if (-not ($Extra -match 'hitch_log_ms')) { $a += @('--hitch_log_ms=50') }
 if ($Upscale -ne 'bilinear') { $a += @("--present_effect=$Upscale") }

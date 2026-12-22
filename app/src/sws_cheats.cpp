@@ -1232,7 +1232,7 @@ class Menu final : public rex::ui::ImGuiDialog {
  public:
   // The CONTROLS tab. Rebuilt when the button names change (the rows are named after the buttons).
   static std::vector<Item> ControlsItems() {
-    const char* next = " Applies the next time you start the game from SWS-Setup.exe or its desktop shortcut.";
+    const char* next = " Applies the next time you start the game.";
     std::vector<Item> v = {
       {"BUTTONS", nullptr, nullptr, ""},
       {"Button names", [] { g_labels = (g_labels.load() + 1) % 3; g_rebuild_controls = true; }, [] { return std::string(kLabelSet[std::clamp(g_labels.load(), 0, 2)]); },
@@ -1270,7 +1270,7 @@ class Menu final : public rex::ui::ImGuiDialog {
 
   explicit Menu(rex::ui::ImGuiDrawer* d) : ImGuiDialog(d) {
     StartKeys();   // remember what the game was started with
-    const char* next = " Applies the next time you start the game from SWS-Setup.exe or its desktop shortcut.";
+    const char* next = " Applies the next time you start the game.";
     // Game settings first, cheats last.
     tabs_.push_back({"GAME", {
       {"PLAY", nullptr, nullptr, ""},

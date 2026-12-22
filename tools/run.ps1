@@ -18,6 +18,8 @@
 #   -UserData <dir>  keep saves and settings in this folder instead of run\userdata (the launcher package uses it)
 #   -Extra ...       extra switches passed straight to the game
 #   -Upscale x       final picture filter: bilinear (default), cas (AMD sharpening) or fsr (AMD FidelityFX upscaling)
+#   -Preset x        Play.cmd's start (sharp, fast, ultra, extreme or none when nothing was given): also use the settings made in the
+#                    in-game menu (setup.ini). The setup tool passes everything itself and leaves this out.
 #   -Tearing         show frames the moment they are done, even in the middle of a screen refresh: for variable refresh
 #                    rate screens (G-Sync / FreeSync). Without it frames never tear.
 #   -PreciseDepth    ignored (2026-12-21: the driver refuses the depth-only pipelines it needs, so parts of the picture went missing)
@@ -27,8 +29,31 @@
 param([int]$Scale = 2, [ValidateSet('none','fxaa','fxaa_extreme')][string]$Aa = 'fxaa', [string]$Profile = '', [ValidateSet('none','fast','some','full')][string]$Readback = 'none',
       [switch]$Rov, [switch]$NoRptr, [switch]$Mnk, [switch]$GpuDebug, [switch]$Diag, [switch]$NoXmaDiag, [switch]$AudioDiag, [switch]$NoXmaFix, [switch]$NoXmaCarry, [switch]$NoDareFix, [string]$UserData = '', [string[]]$Extra = @(), [string]$Cheat = '',
       [ValidateSet('bilinear','cas','fsr')][string]$Upscale = 'bilinear', [ValidateRange(0,5)][int]$Aniso = 5,
-      [switch]$PreciseDepth, [switch]$Tearing)
+      [switch]$PreciseDepth, [switch]$Tearing, [string]$Preset = '')
 $Repo = Split-Path -Parent $PSScriptRoot
+# Started with Play.cmd (RecompLauncher, or by hand): the in-game menu keeps its start settings in setup.ini, which only the
+# setup tool used to read, so changes made in the menu never applied. The picture preset and Base game + can be set in
+# the launcher as well as in the menu: whichever was changed last counts (launcher_* remembers the launcher's last choice).
+if ($Preset -and $env:LOCALAPPDATA) {
+    try {
+        $iniFile = Join-Path $env:LOCALAPPDATA 'SWSBR\setup.ini'
+        $ini = [ordered]@{}
+        if (Test-Path -LiteralPath $iniFile) { foreach ($l in [IO.File]::ReadAllLines($iniFile)) { $e = $l.IndexOf('='); if ($e -gt 0) { $ini[$l.Substring(0, $e)] = $l.Substring($e + 1) } } }
+        $scales = @{ fast = 1; sharp = 2; ultra = 3; extreme = 4 }
+        $unlockNow = if ("$env:SWS_CHEAT" -match 'unlock') { '1' } else { '0' }
+        if ($scales.ContainsKey($Preset) -and $ini['launcher_picture'] -ne $Preset) { $ini['picture'] = $Preset; $ini['launcher_picture'] = $Preset }
+        if ($scales.ContainsKey($Preset) -and $ini['launcher_unlock'] -ne $unlockNow) { $ini['unlock'] = $unlockNow; $ini['launcher_unlock'] = $unlockNow }
+        if ($scales.ContainsKey("$($ini['picture'])")) { $Scale = $scales["$($ini['picture'])"] }
+        if (@('none', 'fxaa', 'fxaa_extreme') -contains $ini['aa']) { $Aa = $ini['aa'] }
+        if (@('bilinear', 'cas', 'fsr') -contains $ini['upscale']) { $Upscale = $ini['upscale'] }
+        if ("$($ini['aniso'])" -match '^[0-5]$') { $Aniso = [int]$ini['aniso'] }
+        if ($ini['tearing'] -eq '1') { $Tearing = $true }
+        if ($ini['mnk'] -eq '1') { $Mnk = $true }
+        if ($ini['unlock'] -eq '1') { $Cheat = 'money,respect,unlock,powers,items,mtn,req' } elseif ($unlockNow -eq '1') { $env:SWS_CHEAT = '' }
+        New-Item -ItemType Directory -Force (Split-Path -Parent $iniFile) | Out-Null
+        [IO.File]::WriteAllLines($iniFile, [string[]]@($ini.Keys | ForEach-Object { "$_=$($ini[$_])" }))
+    } catch { Write-Host "menu settings not read: $($_.Exception.Message)" }
+}
 $t    = Get-Date -Format 'yyyyMMdd_HHmmss'
 $exe  = Join-Path $Repo 'app\out\build\win-amd64-relwithdebinfo\sws.exe'
 $log  = Join-Path $Repo "logs\run_$t.log"

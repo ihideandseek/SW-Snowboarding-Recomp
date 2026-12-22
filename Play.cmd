@@ -5,16 +5,17 @@ rem SWS_USERDATA: folder for saves and settings (default run\userdata in this fo
 setlocal
 set "P=%SWS_PRESET%"
 if not "%~1"=="" set "P=%~1"
+if "%P%"=="" set "P=none"
 set "SCALE=2"
 if /i "%P%"=="fast" set "SCALE=1"
 if /i "%P%"=="ultra" set "SCALE=3"
 if /i "%P%"=="extreme" set "SCALE=4"
 if not exist "%~dp0app\out\build\win-amd64-relwithdebinfo\sws.exe" goto notbuilt
 if defined SWS_USERDATA goto withdata
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\run.ps1" -Scale %SCALE% -NoXmaDiag
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\run.ps1" -Scale %SCALE% -Preset "%P%" -NoXmaDiag
 exit /b %ERRORLEVEL%
 :withdata
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\run.ps1" -Scale %SCALE% -NoXmaDiag -UserData "%SWS_USERDATA%"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\run.ps1" -Scale %SCALE% -Preset "%P%" -NoXmaDiag -UserData "%SWS_USERDATA%"
 exit /b %ERRORLEVEL%
 :notbuilt
 echo The game is not built yet. Run tools\Setup-SWSRecomp.ps1 (or the setup package's Prepare.cmd) first.

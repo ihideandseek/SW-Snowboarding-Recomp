@@ -118,7 +118,10 @@ class SetupForm : Form
         pictureBox.DropDownStyle = ComboBoxStyle.DropDownList;
         pictureBox.FlatStyle = FlatStyle.Flat;
         pictureBox.BackColor = Color.White; pictureBox.ForeColor = Theme.Ink; pictureBox.Font = new Font("Segoe UI", 10f);
-        pictureBox.Items.AddRange(new object[] { "Sharp  -  1440p + FXAA", "Fast  -  720p, for slower graphics cards", "Ultra  -  4K (2160p) + FXAA, for fast graphics cards", "Extreme  -  5K shrunk to your screen, for very fast graphics cards" });
+        // Suggested cards. Seen: 1440p on an RTX 4070 (about 60 fps) and 4K on an RTX 5070 (50 to 80 fps); the rest are estimates.
+        pictureBox.Items.AddRange(new object[] {
+            "Sharp - 1440p  (RTX 2060 / RX 6600 or better)", "Fast - 720p  (GTX 1060 / RX 580 or better)",
+            "Ultra - 4K  (RTX 4070 / RX 7800 XT or better)", "Extreme - 5K  (RTX 5070 Ti / RX 9070 XT or better)" });
         pictureBox.SelectedIndex = 0;
         pictureBox.Width = S(380); pictureBox.DropDownWidth = S(480); pictureBox.Margin = new Padding(S(0), S(2), S(20), S(2));
         Style(mnkCheck, "Keyboard + mouse as the controller");

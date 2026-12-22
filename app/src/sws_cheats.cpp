@@ -1266,9 +1266,9 @@ class Menu final : public rex::ui::ImGuiDialog {
        std::string("Sets the rows below in one go. Balanced: 1440p. High: 4K with sharpening. Maximum: 5K shrunk to your "
                    "screen, with sharpening, for very fast cards. Performance: 720p with AMD FSR.") + next},
       {"Resolution", [] { IniCycle("picture", {"sharp", "ultra", "extreme", "fast"}); }, PictureText,
-       std::string("Sharp renders 1440p (4x the console's pixels). Ultra renders 4K (9x), for fast graphics cards. Extreme "
-                   "renders 5K (16x) and shrinks it, the steadiest edges and shadows. Fast is "
-                   "the console's 720p, for slower ones.") + next},
+       std::string("Suggested graphics cards. Fast (720p, the console's own): GTX 1060 or RX 580. Sharp (1440p): RTX 2060 "
+                   "or RX 6600. Ultra (4K): RTX 4070 or RX 7800 XT. Extreme (5K shrunk to your screen, the steadiest "
+                   "edges and shadows): RTX 5070 Ti or RX 9070 XT.") + next},
       {"Edge smoothing", [] { IniCycle("aa", {"fxaa", "fxaa_extreme", "none"}); }, AaText,
        std::string("Smooths jagged edges on the final picture. Strong smooths more but softens the image a little.") + next},
       {"Sharpening filter", [] { IniCycle("upscale", {"bilinear", "cas", "fsr"}); }, UpscaleText,

@@ -81,7 +81,7 @@
     {
       "id": "picture",
       "label": "Picture",
-      "help": "Sharp renders four times the console's pixels (1440p). Fast is the console's 720p, for slower graphics cards. Ultra is 4K (nine times the pixels), for fast graphics cards.",
+      "help": "Suggested graphics cards. Fast (720p, the console's): GTX 1060 or RX 580. Sharp (1440p): RTX 2060 or RX 6600. Ultra (4K): RTX 4070 or RX 7800 XT. Extreme (5K shrunk to your screen): RTX 5070 Ti or RX 9070 XT.",
       "in": "args",
       "choices": [
         {

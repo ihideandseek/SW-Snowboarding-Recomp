@@ -2,3 +2,5 @@
 *.patch text eol=lf
 *.ps1 text
 *.py text
+docs export-ignore
+*.svg text eol=lf

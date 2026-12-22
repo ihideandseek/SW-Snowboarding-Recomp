@@ -1721,12 +1721,17 @@ extern "C" REX_FUNC(sub_8299E5E8) {   // RequirementConditionClip::Evaluate(this
 }
 
 // ---- extra content / downloadable content button ----
-// sub_8290B520 (called for UI event 0x12, 829872A4) launches LinkApp.xex, the disc's separate Xbox Live program, which
-// ends the game (run_20261221_225154.log). There is nothing for it to connect to: stay in the game and say so.
-extern "C" REX_FUNC(sub_8290B520) {
-  (void)ctx; (void)base;
-  g_dlc_msg_t = SwsNow();
-  REXLOG_INFO("sws: downloadable content button: LinkApp.xex not started");
+// sub_82987150(page, id) is the menus' "go to page id". Id 0x12 is not a page: it launches LinkApp.xex, the disc's separate
+// Xbox Live program (sub_8290B520), which ends the game (run_20261221_225154.log). Skipping only the launch was not enough:
+// the function then hides the current page and finds no page 0x12 to show (blank screen, seen 2026-12-21). So the whole
+// change is refused; the current page stays up and active, as it does for id 0xF, the quit question.
+extern "C" REX_FUNC(sub_82987150) {
+  if (ctx.r4.u32 == 0x12) {
+    g_dlc_msg_t = SwsNow();
+    REXLOG_INFO("sws: downloadable content button: page change refused, LinkApp.xex not started");
+    return;
+  }
+  __imp__sub_82987150(ctx, base);
 }
 
 // ---- focus hooks ----

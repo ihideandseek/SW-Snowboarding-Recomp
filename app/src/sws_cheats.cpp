@@ -1124,27 +1124,27 @@ std::string PictureText() {
   return "Sharp - 1440p";
 }
 // One-press graphics presets: they set the VIDEO rows below them.
-struct GfxPreset { const char* name; const char* picture; const char* aa; const char* upscale; const char* aniso; const char* depth; };
+struct GfxPreset { const char* name; const char* picture; const char* aa; const char* upscale; const char* aniso; };
 constexpr GfxPreset kGfx[] = {
-  {"Balanced", "sharp", "fxaa", "bilinear", "5", "0"},
-  {"High", "ultra", "fxaa", "cas", "5", "0"},
-  {"Maximum", "extreme", "fxaa", "cas", "5", "1"},
-  {"Performance", "fast", "fxaa", "fsr", "3", "0"},
+  {"Balanced", "sharp", "fxaa", "bilinear", "5"},
+  {"High", "ultra", "fxaa", "cas", "5"},
+  {"Maximum", "extreme", "fxaa", "cas", "5"},
+  {"Performance", "fast", "fxaa", "fsr", "3"},
 };
 int GfxCurrent() {
   for (int i = 0; i < int(std::size(kGfx)); ++i)
     if (IniGet("picture", "sharp") == kGfx[i].picture && IniGet("aa", "fxaa") == kGfx[i].aa && IniGet("upscale", "bilinear") == kGfx[i].upscale &&
-        IniGet("aniso", "5") == kGfx[i].aniso && IniGet("depth", "0") == kGfx[i].depth) return i;
+        IniGet("aniso", "5") == kGfx[i].aniso) return i;
   return -1;
 }
 std::string GfxText() { const int i = GfxCurrent(); return i < 0 ? "Custom" : kGfx[i].name; }
 void GfxNext() {
   const GfxPreset& p = kGfx[(GfxCurrent() + 1) % int(std::size(kGfx))];
-  IniSet("picture", p.picture); IniSet("aa", p.aa); IniSet("upscale", p.upscale); IniSet("aniso", p.aniso); IniSet("depth", p.depth);
+  IniSet("picture", p.picture); IniSet("aa", p.aa); IniSet("upscale", p.upscale); IniSet("aniso", p.aniso);
 }
 std::string AaText() {
   const std::string a = IniGet("aa", "fxaa");
-  if (a == "fxaa_extreme") return "FXAA extreme";
+  if (a == "fxaa_extreme") return "Strong";
   if (a == "none") return "off";
   return "FXAA";
 }
@@ -1254,22 +1254,19 @@ class Menu final : public rex::ui::ImGuiDialog {
       {"PICTURE", nullptr, nullptr, ""},
       {"Graphics preset", [] { GfxNext(); }, GfxText,
        std::string("Sets the rows below in one go. Balanced: 1440p. High: 4K with sharpening. Maximum: 5K shrunk to your "
-                   "screen, sharpening and precise shadows, for very fast cards. Performance: 720p with AMD FSR.") + next},
+                   "screen, with sharpening, for very fast cards. Performance: 720p with AMD FSR.") + next},
       {"Resolution", [] { IniCycle("picture", {"sharp", "ultra", "extreme", "fast"}); }, PictureText,
        std::string("Sharp renders 1440p (4x the console's pixels). Ultra renders 4K (9x), for fast graphics cards. Extreme "
                    "renders 5K (16x) and shrinks it, the steadiest edges and shadows. Fast is "
                    "the console's 720p, for slower ones.") + next},
       {"Edge smoothing", [] { IniCycle("aa", {"fxaa", "fxaa_extreme", "none"}); }, AaText,
-       std::string("Smooths jagged edges on the final picture. FXAA extreme smooths more but softens the image a little.") + next},
+       std::string("Smooths jagged edges on the final picture. Strong smooths more but softens the image a little.") + next},
       {"Sharpening filter", [] { IniCycle("upscale", {"bilinear", "cas", "fsr"}); }, UpscaleText,
        std::string("How the finished picture is fitted to your screen. Standard is plain scaling. AMD CAS sharpens it. "
                    "AMD FSR upscales with sharpening, which helps most when the resolution is lower than your screen's.") + next},
       {"Texture sharpness", [] { IniCycle("aniso", {"5", "4", "3", "0"}); }, AnisoText,
        std::string("Anisotropic filtering: keeps slopes and the snow sharp into the distance. 16x looks best; lower it only "
                    "on a slow graphics card.") + next},
-      {"Precise shadows", [] { IniSet("depth", IniGet("depth", "0") == "1" ? "0" : "1"); }, [] { return IniOnOff("depth"); },
-       std::string("Keeps depth at the console's exact precision, which can steady flickering shadow edges. Costs some "
-                   "speed. The first start after changing it builds shaders again.") + next},
       {"FRAME RATE", nullptr, nullptr, ""},
       {"Frame rate", [] { g_fps_mode = (g_fps_mode.load() + 1) % 3; ApplyLive(); }, FpsModeText,
        "Original: the console's timing. Double: twice that. Unlimited: as fast as your PC can. Takes effect immediately. "

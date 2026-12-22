@@ -61,7 +61,6 @@ class SetupForm : Form
     readonly CheckBox unlockCheck = new CheckBox();
     string aaSetting = "fxaa";   // edge smoothing; set from the in-game recomp menu (VIDEO tab), kept here
     string upscaleSetting = "bilinear";   // final picture filter: bilinear / cas / fsr (in-game menu, VIDEO)
-    string depthSetting = "0";            // precise shadows (in-game menu, VIDEO)
     string anisoSetting = "5";            // texture filtering 0..5 (in-game menu, VIDEO)
     readonly Label toolsState = new Label();
     LinkLabel licLink;
@@ -244,7 +243,6 @@ class SetupForm : Form
         if (kv.TryGetValue("aa", out v) && (v == "fxaa" || v == "fxaa_extreme" || v == "none")) aaSetting = v;
         if (kv.TryGetValue("upscale", out v) && (v == "bilinear" || v == "cas" || v == "fsr")) upscaleSetting = v;
         if (kv.TryGetValue("aniso", out v) && v.Length == 1 && v[0] >= '0' && v[0] <= '5') anisoSetting = v;
-        if (kv.TryGetValue("depth", out v) && (v == "0" || v == "1")) depthSetting = v;
     }
 
     void ReloadPlaySettings()
@@ -258,7 +256,6 @@ class SetupForm : Form
         if (kv.TryGetValue("aa", out v) && (v == "fxaa" || v == "fxaa_extreme" || v == "none")) aaSetting = v;
         if (kv.TryGetValue("upscale", out v) && (v == "bilinear" || v == "cas" || v == "fsr")) upscaleSetting = v;
         if (kv.TryGetValue("aniso", out v) && v.Length == 1 && v[0] >= '0' && v[0] <= '5') anisoSetting = v;
-        if (kv.TryGetValue("depth", out v) && (v == "0" || v == "1")) depthSetting = v;
     }
 
     void SaveSettings()
@@ -266,7 +263,7 @@ class SetupForm : Form
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(settingsFile));
             File.WriteAllLines(settingsFile, new[] { "dir=" + dirBox.Text.Trim(), "iso=" + isoBox.Text.Trim(),
-                "picture=" + Preset, "tools=" + (toolsCheck.Checked ? "1" : "0"), "mnk=" + (mnkCheck.Checked ? "1" : "0"), "unlock=" + (unlockCheck.Checked ? "1" : "0"), "aa=" + aaSetting, "upscale=" + upscaleSetting, "aniso=" + anisoSetting, "depth=" + depthSetting });
+                "picture=" + Preset, "tools=" + (toolsCheck.Checked ? "1" : "0"), "mnk=" + (mnkCheck.Checked ? "1" : "0"), "unlock=" + (unlockCheck.Checked ? "1" : "0"), "aa=" + aaSetting, "upscale=" + upscaleSetting, "aniso=" + anisoSetting });
         } catch { }
     }
 
@@ -552,7 +549,6 @@ class SetupForm : Form
         if (mnkCheck.Checked) args.Append(" -Mnk");
         args.Append(" -Aa ").Append(aaSetting);
         args.Append(" -Upscale ").Append(upscaleSetting).Append(" -Aniso ").Append(anisoSetting);
-        if (depthSetting == "1") args.Append(" -PreciseDepth");
         if (unlockCheck.Checked) args.Append(" -Cheat money,respect,unlock,powers,items,mtn,req");   // the cheat menu's 'unlock everything', on every start
         try {
             Process.Start(new ProcessStartInfo("powershell.exe", args.ToString()) {

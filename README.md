@@ -57,6 +57,8 @@ Windows 10/11 x64 only. Linux, Steam Deck and Proton are untested; the setup ste
 - A crash when an avalanche started was fixed but not seen again since; it is unconfirmed.
 - Only the disc version above is supported. No title update, no online. Downloadable content is not covered.
 - If setup fails, the reason is in `install.log` beside the setup package.
+- Saves are backed up before and after every session to `%LOCALAPPDATA%\SWSBR\save-backups` (the last 40), so updating,
+  uninstalling or reinstalling keeps them: a new install starts from the newest backup. The SAVES button restores any.
 - Everything the setup makes stays in the game's folder (`src`, `tools`, `userdata`). The one thing outside it is
   Visual Studio Build Tools and LLVM, when you let setup install them: they are ordinary system installs and stay
   when the game is removed.

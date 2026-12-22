@@ -31,6 +31,7 @@ $t    = Get-Date -Format 'yyyyMMdd_HHmmss'
 $exe  = Join-Path $Repo 'app\out\build\win-amd64-relwithdebinfo\sws.exe'
 $log  = Join-Path $Repo "logs\run_$t.log"
 $udr  = if ($UserData) { $UserData.TrimEnd('\', '/') } else { Join-Path $Repo ('run\userdata' + $(if ($Profile) { "_$Profile" } else { '' })) }
+$freshSaves = $UserData -and -not (Test-Path -LiteralPath $udr)   # a new install: Restore-Saves below
 New-Item -ItemType Directory -Force $udr, (Join-Path $Repo 'logs') | Out-Null
 $a = @('--gpu_plugin','xenos','--game_data_root',(Join-Path $Repo 'game'),'--log_file',$log,'--log_flush_interval','1',
        "--resolution_scale=$Scale", "--anisotropic_override=$Aniso",
@@ -63,14 +64,26 @@ Set-Location $Repo   # crash_trace.cpp writes logs\crash_*.txt relative to the w
 # Start-Process joins an argument list with plain spaces, so a path with a space in it (D:\SWS Recomp\...) reached the
 # game in pieces ("--game_data_root does not exist: D:\SWS"). Quote every argument that has a space.
 $argLine = ($a | ForEach-Object { if ("$_" -match '\s') { '"' + "$_".TrimEnd('\') + '"' } else { "$_" } }) -join ' '
-# Saves are copied to save-backups (beside the saves folder) before the game starts and after it closes, when they
-# changed. The setup tool's SAVES button restores one. A backup problem never stops the game.
+# Saves are copied to save-backups before the game starts and after it closes, when they changed. An installed game's
+# backups live in %LOCALAPPDATA%\SWSBR, outside the game folder, so deleting or reinstalling the game keeps them, and a
+# new install starts from the newest one. The setup tool's SAVES button restores any of them. A backup problem never
+# stops the game.
+$backupRoot = if ($UserData -and $env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'SWSBR\save-backups' } else { Join-Path (Split-Path -Parent $udr) 'save-backups' }
+function Restore-Saves {
+    try {
+        if (-not (Test-Path -LiteralPath $backupRoot)) { return }
+        $b = Get-ChildItem -LiteralPath $backupRoot -Directory | Where-Object { $_.Name -match '^\d{8}_\d{6}' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'files.txt')) } | Sort-Object Name | Select-Object -Last 1
+        if (-not $b) { return }
+        Get-ChildItem -LiteralPath (Join-Path $b.FullName 'saves') | Copy-Item -Destination $udr -Recurse -Force
+        "new install: saves brought back from $($b.FullName)" | Add-Content ($log + '.args.txt')
+    } catch { "saves could not be brought back: $($_.Exception.Message)" | Add-Content ($log + '.args.txt') }
+}
 function Backup-Saves([string]$when) {
     try {
         $files = @(Get-ChildItem -LiteralPath $udr -Directory | Where-Object { $_.Name -ne 'cache' } | Get-ChildItem -Recurse -File)
         if (-not $files.Count) { return }
         $sig = ($files | Sort-Object FullName | ForEach-Object { $_.FullName.Substring($udr.Length) + '=' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA1).Hash }) -join "`n"
-        $root = Join-Path (Split-Path -Parent $udr) 'save-backups'
+        $root = $backupRoot
         $old = @(if (Test-Path -LiteralPath $root) { Get-ChildItem -LiteralPath $root -Directory | Where-Object { $_.Name -match '^\d{8}_\d{6}' } | Sort-Object Name })
         if ($old.Count) {
             $last = Join-Path $old[-1].FullName 'files.txt'
@@ -86,6 +99,7 @@ function Backup-Saves([string]$when) {
         if ($old.Count -ge 40) { $old | Select-Object -First ($old.Count - 39) | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force } }
     } catch { "save backup failed: $($_.Exception.Message)" | Add-Content ($log + '.args.txt') }
 }
+if ($freshSaves) { Restore-Saves }
 Backup-Saves 'before'
 $p = Start-Process $exe -ArgumentList $argLine -WorkingDirectory $Repo -PassThru
 $p.WaitForExit()

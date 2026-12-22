@@ -304,7 +304,7 @@ class SetupForm : Form
     {
         bool built = InstallDir.Length > 0 && IsBuilt(InstallDir);
         playBtn.Enabled = built && proc == null;
-        savesBtn.Enabled = InstallDir.Length > 0 && Directory.Exists(Path.Combine(InstallDir, "userdata"));
+        savesBtn.Enabled = InstallDir.Length > 0 && Directory.Exists(InstallDir);
         logsBtn.Enabled = InstallDir.Length > 0 && Directory.Exists(Path.Combine(InstallDir, "src", "logs"));
         if (proc == null) installBtn.Text = built ? "REBUILD" : "INSTALL";
         if (built && proc == null && bar.Value == 0) { status.Text = "Installed. Press Play."; AcceptButton = playBtn; }
@@ -993,7 +993,7 @@ class SavesDialog : Form
 
     public SavesDialog(string installDir)
     {
-        userdata = Path.Combine(installDir, "userdata"); backups = Path.Combine(installDir, "save-backups");
+        userdata = Path.Combine(installDir, "userdata"); backups = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SWSBR", "save-backups");
         Text = SetupForm.AppTitle;
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
@@ -1002,7 +1002,7 @@ class SavesDialog : Form
         ClientSize = new Size(S(620), S(440));
         var title = new Label { Text = "SAVES", Font = new Font(Theme.Display, 22f), AutoSize = true, Location = new Point(S(28), S(16)), BackColor = Theme.Paper };
         var info = new Label { AutoSize = false, Location = new Point(S(30), S(66)), Size = new Size(S(560), S(48)), BackColor = Theme.Paper,
-            Text = "Your save is backed up every time the game starts and closes, if it changed. Pick a backup to go back to it. The current save is backed up first." };
+            Text = "Your save is backed up every time the game starts and closes, if it changed. Backups are kept even if you delete or reinstall the game. Pick one to go back to it." };
         list.Location = new Point(S(30), S(120)); list.Size = new Size(S(560), S(220)); list.IntegralHeight = false;
         restore = new FlatButton { Text = "RESTORE", Kind = FlatButton.Style.Primary, Size = new Size(S(200), S(54)), Location = new Point(S(30), S(362)) };
         var open = new FlatButton { Text = "OPEN FOLDER", Kind = FlatButton.Style.Accent, Size = new Size(S(200), S(54)), Location = new Point(S(250), S(362)) };

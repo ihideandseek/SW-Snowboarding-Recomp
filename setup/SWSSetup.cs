@@ -821,8 +821,8 @@ class Banner : Control
                     g.Restore(st);
                 }
             }
-            Splatter(g, rnd, W - 230 * u, 112 * u, 40, 0.45f * u);
-            Vines(g, W - 14 * u, 8 * u, 170 * u, u);
+            Splatter(g, rnd, W - 262 * u, 118 * u, 34, 0.36f * u);
+            Rack(g, W - 18 * u, u);
 
             // Title: stencil capitals sized to fit the strip's width, on a faint grey brush wash.
             using (var f = FitFont(g, "SHAUN WHITE SNOWBOARDING", 56 * u, W - 250 * u))
@@ -872,33 +872,50 @@ class Banner : Control
             }
     }
 
-    // Curling black vines growing from the top-right corner, kept inside the strip.
-    static void Vines(Graphics g, float x0, float y0, float size, float u)
+    // A rack of five snowboards at the right end of the strip. Made-up designs in the pad button colours.
+    static void Rack(Graphics g, float right, float u)
     {
-        var rnd = new Random(5);
-        float floor = 140 * u;
-        using (var pen = new Pen(Color.FromArgb(220, 16, 16, 16), 2.2f * u) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-        using (var leaf = new SolidBrush(Color.FromArgb(220, 16, 16, 16)))
-            for (int i = 0; i < 7; i++)
-            {
-                float a = (float)(Math.PI * (0.78 + 0.2 * rnd.NextDouble()));
-                float len = size * (0.5f + (float)rnd.NextDouble() * 0.5f);
-                var p0 = new PointF(x0, y0 + i * 5 * u);
-                var p3 = new PointF(x0 + (float)Math.Cos(a) * len, Math.Min(floor - 12 * u, y0 + 20 * u + (float)Math.Sin(a) * len * 1.4f + i * 9 * u));
-                var p1 = new PointF(p0.X - len * 0.15f, p0.Y + len * 0.35f);
-                var p2 = new PointF(p3.X + len * 0.35f, p3.Y - len * 0.3f);
-                pen.Width = (2.8f - i * 0.25f) * u;
-                g.DrawBezier(pen, p0, p1, p2, p3);
-                float cr = (6 + (float)rnd.NextDouble() * 7) * u;
-                g.DrawArc(pen, p3.X - cr, p3.Y - cr, cr * 2, cr * 2, 90, 270);
-                for (int k = 1; k <= 3; k++)
-                {
-                    float t = k / 4f, v = 1 - t;
-                    float lx = v*v*v*p0.X + 3*v*v*t*p1.X + 3*v*t*t*p2.X + t*t*t*p3.X;
-                    float ly = v*v*v*p0.Y + 3*v*v*t*p1.Y + 3*v*t*t*p2.Y + t*t*t*p3.Y;
-                    g.FillEllipse(leaf, lx - 4 * u, ly - 2.5f * u, 8 * u, 5 * u);
+        var colors = new[] { Theme.PadA, Color.FromArgb(214, 44, 40), Color.FromArgb(40, 110, 220), Color.FromArgb(235, 180, 20), Color.FromArgb(120, 124, 126) };
+        float left = right - 200 * u, foot = 138 * u;
+        using (var rail = new Pen(Theme.Ink, 6 * u) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+            g.DrawLine(rail, left + 6 * u, foot, left + 14 * u, 44 * u);
+            g.DrawLine(rail, right - 6 * u, foot, right - 14 * u, 44 * u);
+            g.DrawLine(rail, left + 14 * u, 50 * u, right - 14 * u, 50 * u);
+        }
+        for (int i = 0; i < 5; i++) {
+            float len = (i % 2 == 0 ? 122 : 114) * u, w = 25 * u;
+            var st = g.Save();
+            g.TranslateTransform(left + (32 + i * 34) * u, foot - 4 * u - len / 2); g.RotateTransform(i % 2 == 0 ? 2.5f : -1.5f);
+            using (var shape = Board(w, len)) {
+                using (var b = new SolidBrush(colors[i])) g.FillPath(b, shape);
+                var clip = g.Save(); g.SetClip(shape, CombineMode.Intersect);
+                using (var white = new SolidBrush(Color.FromArgb(235, 255, 255, 255))) using (var ink = new SolidBrush(Theme.Ink)) using (var line = new Pen(Color.FromArgb(235, 255, 255, 255), 4 * u)) {
+                    if (i == 0) for (int k = -4; k < 5; k++) g.DrawLine(line, -w, k * 16 * u + 12 * u, w, k * 16 * u - 12 * u);                     // slashes
+                    if (i == 1) { g.FillRectangle(ink, -w, -len / 2, 2 * w, len * 0.3f); g.FillRectangle(white, -w, -len * 0.2f, 2 * w, 5 * u); }   // dipped nose
+                    if (i == 2) for (int k = -3; k < 4; k++) g.DrawLines(line, new[] { new PointF(-w, k * 20 * u + 8 * u), new PointF(0, k * 20 * u - 6 * u), new PointF(w, k * 20 * u + 8 * u) });   // peaks
+                    if (i == 3) for (int k = 0; k < 6; k++) { float r = (3 + k % 3 * 2) * u; g.FillEllipse(ink, (k % 2 * 9 - 4.5f) * u - r, (k * 19 - 48) * u - r, 2 * r, 2 * r); }   // spots
+                    if (i == 4) { g.FillRectangle(white, -3 * u, -len, 6 * u, 2 * len); g.FillRectangle(ink, 4.5f * u, -len, 3 * u, 2 * len); }   // stripes
                 }
+                g.Restore(clip);
+                using (var edge = new Pen(Theme.Ink, 2.2f * u)) g.DrawPath(edge, shape);
             }
+            using (var strap = new Pen(Theme.Ink, 6 * u) { StartCap = LineCap.Round, EndCap = LineCap.Round })   // bindings
+                foreach (float y in new[] { -len * 0.17f, len * 0.17f }) g.DrawLine(strap, -w * 0.46f, y, w * 0.46f, y);
+            g.Restore(st);
+        }
+        using (var bar = new Pen(Theme.Ink, 7 * u) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(bar, left + 2 * u, 128 * u, right - 2 * u, 128 * u);
+    }
+
+    // Standing board outline: round ends, a little waist in the middle.
+    static GraphicsPath Board(float w, float len)
+    {
+        float a = w / 2, t = len / 2, r = w * 0.62f, waist = w * 0.07f; var p = new GraphicsPath();
+        p.AddBezier(-a, -t + r, -a, -t, a, -t, a, -t + r);
+        p.AddBezier(a, -t + r, a - waist, -t * 0.3f, a - waist, t * 0.3f, a, t - r);
+        p.AddBezier(a, t - r, a, t, -a, t, -a, t - r);
+        p.AddBezier(-a, t - r, -a + waist, t * 0.3f, -a + waist, -t * 0.3f, -a, -t + r);
+        p.CloseFigure();
+        return p;
     }
 }
 

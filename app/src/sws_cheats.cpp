@@ -135,7 +135,8 @@ std::atomic<uint32_t> g_false_items{0}, g_false_mountains{0}, g_false_requiremen
 std::atomic<uint32_t> g_rider_focus{0};          // the local rider's FocusComponent (learned in the sub_827E0B68 hook)
 std::atomic<uint32_t> g_focus_syncs{0};
 std::atomic<bool> g_no_oob{false}, g_no_death{false};
-std::atomic<int> g_fps_mode{0};                    // 0 original, 1 double, 2 unlimited (the vblank clock the game waits for)
+std::atomic<int> g_fps_limit{60};                  // frames per second, 0 = unlimited (the vblank clock the game waits for)
+constexpr int kFpsLimits[] = {60, 90, 120, 144, 165, 240, 0, 30};
 std::atomic<double> g_dlc_msg_t{-1.0e9};           // when the game's downloadable content button was last pressed
 std::atomic<bool> g_fps_show{false};               // frame rate counter, top right
 std::atomic<bool> g_mute{false}, g_mute_bg{false}, g_letterbox{true}, g_mnk_mouse{false};   // live SDK settings
@@ -867,7 +868,8 @@ void SettingsLoad() {
     if (k == "boost") { g_boost = (v >= 0 && v <= 2) ? v : 0; ++n; continue; }
     if (k == "riders") { g_riders = (v >= 1 && v <= 3) ? v : 1; ++n; continue; }
     if (k == "push") { g_push_power = (v >= 0 && v <= 2) ? v : 0; ++n; continue; }
-    if (k == "fps") { g_fps_mode = (v >= 0 && v <= 2) ? v : 0; ++n; continue; }
+    if (k == "fps") { g_fps_limit = v == 1 ? 120 : v == 2 ? 0 : 60; ++n; continue; }   // builds before the numbers: original / double / unlimited
+    if (k == "fps_limit") { g_fps_limit = std::find(std::begin(kFpsLimits), std::end(kFpsLimits), v) != std::end(kFpsLimits) ? v : 60; ++n; continue; }
     if (k == "shaders") { g_shader_overlay = (v >= 0 && v <= 2) ? v : 1; ++n; continue; }
     if (k == "mnk_sens") { g_mnk_sens = (v >= 0 && v < int(std::size(kMouseSens))) ? v : 2; ++n; continue; }
     for (const auto& s : kSettings) if (k == s.key) { *s.flag = v != 0; ++n; }
@@ -882,7 +884,7 @@ void SettingsSave() {
   f << "boost=" << g_boost.load() << '\n';
   f << "riders=" << g_riders.load() << '\n';
   f << "push=" << g_push_power.load() << '\n';
-  f << "fps=" << g_fps_mode.load() << '\n';
+  f << "fps_limit=" << g_fps_limit.load() << '\n';
   f << "shaders=" << g_shader_overlay.load() << '\n';
   f << "mnk_sens=" << g_mnk_sens.load() << '\n';
   f << "remap=" << RemapString() << '\n';
@@ -934,12 +936,19 @@ bool FrameStats(float* fps, float* worst) {
   }();
   return fn && fn(fps, worst) != 0;
 }
-std::string FpsModeText() {
-  static const char* k[] = {"Original", "Double", "Unlimited"};
-  char t[64]; float fps = 0.0f, worst = 0.0f;
-  if (!FrameStats(&fps, &worst)) return k[g_fps_mode.load() % 3];
-  std::snprintf(t, sizeof(t), "%s   (now %.0f fps)", k[g_fps_mode.load() % 3], fps);
+void ApplyLive();
+std::string FpsLimitText() {
+  const int limit = g_fps_limit.load();
+  const std::string name = limit ? std::to_string(limit) + " FPS" : "Unlimited";
+  float fps = 0.0f, worst = 0.0f;
+  if (!FrameStats(&fps, &worst)) return name;
+  char t[64]; std::snprintf(t, sizeof(t), "%s   (now %.0f)", name.c_str(), fps);
   return t;
+}
+void FpsNext() {
+  const auto* it = std::find(std::begin(kFpsLimits), std::end(kFpsLimits), g_fps_limit.load());
+  g_fps_limit = (it == std::end(kFpsLimits) || it + 1 == std::end(kFpsLimits)) ? kFpsLimits[0] : it[1];
+  ApplyLive();
 }
 
 std::string HudText() {
@@ -1160,9 +1169,9 @@ void ApplyMute() {
   if (g_muted_now.exchange(want) != want) rex::cvar::SetFlagByName("audio_mute", want ? "true" : "false");
 }
 void ApplyLive() {
-  const int fps = g_fps_mode.load();   // sws_vblank_hz: tools\Patch-SdkGraphics.ps1
-  rex::cvar::SetFlagByName("sws_vblank_hz", fps == 1 ? "120" : "60");
-  rex::cvar::SetFlagByName("vsync", fps == 2 ? "false" : "true");
+  const int fps = g_fps_limit.load();   // sws_vblank_hz: tools\Patch-SdkGraphics.ps1
+  rex::cvar::SetFlagByName("sws_vblank_hz", std::to_string(fps ? fps : 60));
+  rex::cvar::SetFlagByName("vsync", fps ? "true" : "false");
   rex::cvar::SetFlagByName("present_letterbox", g_letterbox.load() ? "true" : "false");
   rex::cvar::SetFlagByName("mnk_mouse", g_mnk_mouse.load() ? "true" : "false");
   rex::cvar::SetFlagByName("mnk_sensitivity", std::to_string(kMouseSens[g_mnk_sens.load() % int(std::size(kMouseSens))]));
@@ -1269,10 +1278,10 @@ class Menu final : public rex::ui::ImGuiDialog {
        std::string("Anisotropic filtering: keeps slopes and the snow sharp into the distance. 16x looks best; lower it only "
                    "on a slow graphics card.") + next},
       {"FRAME RATE", nullptr, nullptr, ""},
-      {"Frame rate", [] { g_fps_mode = (g_fps_mode.load() + 1) % 3; ApplyLive(); }, FpsModeText,
-       "Original: the console's timing. Double: twice that. Unlimited: as fast as your PC can. Takes effect immediately. "
-       "Double and Unlimited are experimental: if the game runs too fast, or tricks and landings feel wrong, go back to "
-       "Original."},
+      {"Frame rate limit", [] { FpsNext(); }, FpsLimitText,
+       "The most frames per second the game may run at. 60 is the console's own rate. Takes effect immediately. The other "
+       "numbers are experimental, and your PC may not reach the high ones: if the game runs at the wrong speed, or tricks "
+       "and landings feel wrong, go back to 60."},
       {"Frame rate counter", [] { g_fps_show = !g_fps_show; }, [] { return OnOff(g_fps_show); },
        "Shows the frame rate and the longest frame of the last half second in the top right corner. Smooth play is a "
        "steady number with a short longest frame."},

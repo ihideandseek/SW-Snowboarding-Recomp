@@ -1,4 +1,4 @@
-# Push a tag like v1.0.0 and this publishes the GitHub release RecompLauncher installs from:
+# Push a tag like v1.0.0, or make a release with a new tag on GitHub's site, and this publishes the GitHub release RecompLauncher installs from:
 # the Windows zip with recomplauncher.json at its top, and the one-window setup tool.
 name: Release
 on:
@@ -19,7 +19,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file - <<'NOTES'
+          cat > notes.md <<'NOTES'
           Play Shaun White Snowboarding (Xbox 360) on your PC, from your own retail or Target Limited Edition disc.
 
           **Download `SW-Snowboarding-Recomp-…-setup-tool-Windows-x64.exe`**, run it, pick your disc image and press Install. It builds the game on your PC.
@@ -39,3 +39,10 @@ jobs:
 
           Built on DuckyNerdball's [sws-recomp-release](https://github.com/DuckyNerdball/sws-recomp-release) and the ReXGlue SDK.
           NOTES
+          # The tag may come from GitHub's own "Draft a new release" page: then the release is already there, empty.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md
+          fi

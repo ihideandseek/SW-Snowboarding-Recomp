@@ -1830,6 +1830,16 @@ extern "C" REX_FUNC(sub_828DC848) {
 
 bool SwsMenuOpen() { return g_open.load(); }
 
+// The game's main thread ended: quit from the game's own menu, or the window is already closing. The SDK would now take
+// everything apart piece by piece, which corrupted the heap (exit code 0xC0000374, run_20261221_225154.log). Close the
+// window instead, the same clean way out as this menu's Quit: ReXApp::OnClosing flushes the log and ends the process.
+void SwsGuestExited() {
+  SettingsSave();
+  REXLOG_INFO("sws: the game ended, closing the window");
+  EnumWindows(CloseOwnWindow, LPARAM(GetCurrentProcessId()));
+  Sleep(10000);   // the process is gone long before this; if no window took the message, the SDK's own way out follows
+}
+
 // Button remapping for the pad hook (sws_auto.cpp): the game's XINPUT_STATE buttons and triggers, rewritten in place.
 void SwsRemapPad(uint16_t& buttons, uint8_t& lt, uint8_t& rt) {
   if (!g_remap_on.load(std::memory_order_relaxed)) return;

@@ -10,6 +10,7 @@ void BsInstallCrashTrace();   // crash_trace.cpp: symbolized host stack -> logs\
 void SwsCreateMenu(rex::ui::ImGuiDrawer* drawer);   // sws_cheats.cpp: F9 / L3+R3 cheat menu
 void SwsConfigureFonts(ImFontAtlas* atlas);         // sws_cheats.cpp: Impact + Segoe UI for the recomp menu
 void SwsInstallMenuInputGate();                       // sws_cheats.cpp: after the runtime exists
+void SwsGuestExited();                                // sws_cheats.cpp: the game ended itself (its own Quit)
 void SwsAutoInit();    // sws_auto.cpp: SWS_AUTOPAD / SWS_AUDIO_DIAG (after logging exists)
 void SwsAutoStart();   // sws_auto.cpp: SWS_XMA_DIAG sampler (after the runtime exists)
 
@@ -30,6 +31,7 @@ class SwsApp : public rex::ReXApp {
   // void OnPostLoadXexImage() override {}
   void OnPostSetup() override { SwsInstallMenuInputGate(); SwsAutoStart(); }
   void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override { SwsCreateMenu(drawer); }
+  void OnGuestThreadExit(rex::system::XThread* thread) override { (void)thread; SwsGuestExited(); }
   void OnConfigureFonts(ImFontAtlas* atlas) override { SwsConfigureFonts(atlas); }
   // std::unique_ptr<rex::ui::ImGuiDialog> CreateAchievementsOverlay() override;
   // std::unique_ptr<rex::ui::AchievementNotificationDialog>

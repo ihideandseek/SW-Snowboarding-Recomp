@@ -101,6 +101,7 @@ extern "C" void __imp__sub_82943D78(PPCContext& __restrict ctx, uint8_t* base); 
 extern "C" void __imp__sub_82945A98(PPCContext& __restrict ctx, uint8_t* base);   // competition rules: out-of-bounds countdown, per frame
 extern "C" void __imp__sub_82945BF0(PPCContext& __restrict ctx, uint8_t* base);   // competition rules: send CompetitionOutOfBoundsEvent(this, bool)
 extern "C" void __imp__sub_829781F0(PPCContext& __restrict ctx, uint8_t* base);   // rider behaviour: kill request (-> DyingEvent)
+extern "C" void __imp__sub_82987150(PPCContext& __restrict ctx, uint8_t* base);   // menus: go to page (this, page id)
 extern "C" void __imp__sub_827C8DC0(PPCContext& __restrict ctx, uint8_t* base);   // event pool: FocusToggleEvent
 extern "C" void __imp__sub_827C8EC8(PPCContext& __restrict ctx, uint8_t* base);   // event pool: FocusActivationEvent
 extern "C" void __imp__sub_827C72D0(PPCContext& __restrict ctx, uint8_t* base);   // event pool: FocusAbilityEvent

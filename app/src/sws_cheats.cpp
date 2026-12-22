@@ -136,6 +136,7 @@ std::atomic<uint32_t> g_rider_focus{0};          // the local rider's FocusCompo
 std::atomic<uint32_t> g_focus_syncs{0};
 std::atomic<bool> g_no_oob{false}, g_no_death{false};
 std::atomic<int> g_fps_mode{0};                    // 0 original, 1 double, 2 unlimited (the vblank clock the game waits for)
+std::atomic<double> g_dlc_msg_t{-1.0e9};           // when the game's downloadable content button was last pressed
 std::atomic<bool> g_fps_show{false};               // frame rate counter, top right
 std::atomic<bool> g_mute{false}, g_mute_bg{false}, g_letterbox{true}, g_mnk_mouse{false};   // live SDK settings
 std::atomic<int> g_mnk_sens{2};                   // index into kMouseSens
@@ -1383,6 +1384,7 @@ class Menu final : public rex::ui::ImGuiDialog {
     if (g_rebuild_controls.exchange(false) && controls_tab_ >= 0) tabs_[controls_tab_].items = ControlsItems();
     DrawHud();
     DrawFps();
+    DrawDlcMessage();
     DrawShaderIndicator();
     if (!open) return;
 
@@ -1544,6 +1546,21 @@ class Menu final : public rex::ui::ImGuiDialog {
     if (run >= 0 && selectable(run)) { items[run].run(); SettingsSave(); }
   }
 
+  // Shown for a few seconds after the game's downloadable content button.
+  void DrawDlcMessage() {
+    if (SwsNow() - g_dlc_msg_t.load() > 5.0) return;
+    const char* text = "Downloadable content isn't available in the PC version.";
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float fs = std::clamp(vp->WorkSize.y * 0.03f, 15.0f, 64.0f);
+    ImGui::PushFont(TextFont(), fs);
+    const float tw = ImGui::CalcTextSize(text).x;
+    ImGui::PopFont();
+    const ImVec2 p(vp->WorkPos.x + (vp->WorkSize.x - tw) * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.82f);
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    dl->AddRectFilled(ImVec2(p.x - fs, p.y - fs * 0.5f), ImVec2(p.x + tw + fs, p.y + fs * 1.5f), IM_COL32(16, 16, 16, 230));
+    dl->AddText(TextFont(), fs, p, IM_COL32_WHITE, text);
+  }
+
   // Frame rate counter, top right of the 16:9 picture.
   void DrawFps() {
     float fps = 0.0f, worst = 0.0f;
@@ -1689,6 +1706,15 @@ extern "C" REX_FUNC(sub_8299E5E8) {   // RequirementConditionClip::Evaluate(this
   __imp__sub_8299E5E8(ctx, base);
   ++g_seen_requirements;
   if (!(ctx.r3.u32 & 0xFF)) { ++g_false_requirements; if (g_pass_requirements && g_started) ctx.r3.u64 = 1; }
+}
+
+// ---- extra content / downloadable content button ----
+// sub_8290B520 (called for UI event 0x12, 829872A4) launches LinkApp.xex, the disc's separate Xbox Live program, which
+// ends the game (run_20261221_225154.log). There is nothing for it to connect to: stay in the game and say so.
+extern "C" REX_FUNC(sub_8290B520) {
+  (void)ctx; (void)base;
+  g_dlc_msg_t = SwsNow();
+  REXLOG_INFO("sws: downloadable content button: LinkApp.xex not started");
 }
 
 // ---- focus hooks ----

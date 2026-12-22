@@ -63,8 +63,33 @@ Set-Location $Repo   # crash_trace.cpp writes logs\crash_*.txt relative to the w
 # Start-Process joins an argument list with plain spaces, so a path with a space in it (D:\SWS Recomp\...) reached the
 # game in pieces ("--game_data_root does not exist: D:\SWS"). Quote every argument that has a space.
 $argLine = ($a | ForEach-Object { if ("$_" -match '\s') { '"' + "$_".TrimEnd('\') + '"' } else { "$_" } }) -join ' '
+# Saves are copied to save-backups (beside the saves folder) before the game starts and after it closes, when they
+# changed. The setup tool's SAVES button restores one. A backup problem never stops the game.
+function Backup-Saves([string]$when) {
+    try {
+        $files = @(Get-ChildItem -LiteralPath $udr -Directory | Where-Object { $_.Name -ne 'cache' } | Get-ChildItem -Recurse -File)
+        if (-not $files.Count) { return }
+        $sig = ($files | Sort-Object FullName | ForEach-Object { $_.FullName.Substring($udr.Length) + '=' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA1).Hash }) -join "`n"
+        $root = Join-Path (Split-Path -Parent $udr) 'save-backups'
+        $old = @(if (Test-Path -LiteralPath $root) { Get-ChildItem -LiteralPath $root -Directory | Where-Object { $_.Name -match '^\d{8}_\d{6}' } | Sort-Object Name })
+        if ($old.Count) {
+            $last = Join-Path $old[-1].FullName 'files.txt'
+            if ((Test-Path -LiteralPath $last) -and ([IO.File]::ReadAllText($last) -eq $sig)) { return }
+        }
+        $to = Join-Path $root ((Get-Date -Format 'yyyyMMdd_HHmmss') + "_$when")
+        foreach ($f in $files) {
+            $d = Join-Path $to ('saves' + $f.FullName.Substring($udr.Length))
+            New-Item -ItemType Directory -Force (Split-Path -Parent $d) | Out-Null
+            Copy-Item -LiteralPath $f.FullName -Destination $d
+        }
+        [IO.File]::WriteAllText((Join-Path $to 'files.txt'), $sig)   # last: a backup without it was cut short
+        if ($old.Count -ge 40) { $old | Select-Object -First ($old.Count - 39) | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force } }
+    } catch { "save backup failed: $($_.Exception.Message)" | Add-Content ($log + '.args.txt') }
+}
+Backup-Saves 'before'
 $p = Start-Process $exe -ArgumentList $argLine -WorkingDirectory $Repo -PassThru
 $p.WaitForExit()
+Backup-Saves 'after'
 "exit code: $($p.ExitCode)" | Add-Content ($log + '.args.txt')
 # A crash on a function the recompiler never saw ("FATAL ... unregistered function at guest address X") is fixed by declaring X.
 # Do that here so the next rebuild already has it.

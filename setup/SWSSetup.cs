@@ -171,7 +171,7 @@ class SetupForm : Form
         var left = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, BackColor = Theme.Paper };
         var right = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Paper };
         foreach (var b in new[] { savesBtn, logsBtn, folderBtn }) { b.Kind = FlatButton.Style.Ghost; b.Size = new Size(S(92), S(44)); b.Margin = new Padding(S(0), S(4), S(4), S(0)); left.Controls.Add(b); }
-        savesBtn.Text = "SAVES"; savesBtn.Click += (s, e) => OpenSub("userdata");
+        savesBtn.Text = "SAVES"; savesBtn.Click += (s, e) => { using (var d = new SavesDialog(InstallDir)) d.ShowDialog(this); };
         logsBtn.Text = "LOGS"; logsBtn.Click += (s, e) => OpenSub(Path.Combine("src", "logs"));
         folderBtn.Text = "FOLDER"; folderBtn.Click += (s, e) => { if (Directory.Exists(dirBox.Text)) Process.Start("explorer.exe", Quote(dirBox.Text)); };
         playBtn.Kind = FlatButton.Style.Accent; playBtn.Badge = "A"; playBtn.Size = new Size(S(180), S(52)); playBtn.Margin = new Padding(S(14), S(0), S(0), S(0));
@@ -981,6 +981,79 @@ class SnowProgress : Control
 
 // After a build: "How do you want to play?" Base game (normal progression) or Base game + (everything unlocked on
 // every start). Same look as the main window; the choice can be changed later with the Base game + tick.
+// The save backups tools\run.ps1 makes (save-backups\<time>_<before|after>\saves), with a way back to any of them.
+class SavesDialog : Form
+{
+    readonly string userdata, backups;
+    readonly ListBox list = new ListBox();
+    readonly List<string> dirs = new List<string>();
+    readonly FlatButton restore;
+
+    static int S(int px) { try { using (var g = Graphics.FromHwnd(IntPtr.Zero)) return (int)Math.Round(px * Math.Max(1f, g.DpiX / 96f)); } catch { return px; } }
+
+    public SavesDialog(string installDir)
+    {
+        userdata = Path.Combine(installDir, "userdata"); backups = Path.Combine(installDir, "save-backups");
+        Text = SetupForm.AppTitle;
+        FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
+        BackColor = Theme.Paper; ForeColor = Theme.Ink; Font = new Font("Segoe UI", 10f);
+        AutoScaleMode = AutoScaleMode.None;
+        ClientSize = new Size(S(620), S(440));
+        var title = new Label { Text = "SAVES", Font = new Font(Theme.Display, 22f), AutoSize = true, Location = new Point(S(28), S(16)), BackColor = Theme.Paper };
+        var info = new Label { AutoSize = false, Location = new Point(S(30), S(66)), Size = new Size(S(560), S(48)), BackColor = Theme.Paper,
+            Text = "Your save is backed up every time the game starts and closes, if it changed. Pick a backup to go back to it. The current save is backed up first." };
+        list.Location = new Point(S(30), S(120)); list.Size = new Size(S(560), S(220)); list.IntegralHeight = false;
+        restore = new FlatButton { Text = "RESTORE", Kind = FlatButton.Style.Primary, Size = new Size(S(200), S(54)), Location = new Point(S(30), S(362)) };
+        var open = new FlatButton { Text = "OPEN FOLDER", Kind = FlatButton.Style.Accent, Size = new Size(S(200), S(54)), Location = new Point(S(250), S(362)) };
+        restore.Click += (o, e) => Restore();
+        open.Click += (o, e) => { if (Directory.Exists(userdata)) Process.Start("explorer.exe", "\"" + userdata + "\""); };
+        list.SelectedIndexChanged += (o, e) => restore.Enabled = list.SelectedIndex >= 0 && list.SelectedIndex < dirs.Count;
+        Controls.AddRange(new Control[] { title, info, list, restore, open });
+        Fill();
+    }
+
+    void Fill()
+    {
+        list.Items.Clear(); dirs.Clear(); restore.Enabled = false;
+        if (Directory.Exists(backups))
+            foreach (string d in Directory.GetDirectories(backups).OrderByDescending(x => x)) {
+                string n = Path.GetFileName(d); DateTime t;
+                if (n.Length < 15 || !File.Exists(Path.Combine(d, "files.txt"))) continue;
+                if (!DateTime.TryParseExact(n.Substring(0, 15), "yyyyMMdd_HHmmss", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out t)) continue;
+                dirs.Add(d);
+                list.Items.Add(t.ToString("f") + (n.EndsWith("_after") ? "   -   after playing" : n.EndsWith("_before") ? "   -   before playing" : "   -   before a restore"));
+            }
+        if (dirs.Count == 0) list.Items.Add("No backups yet. The first one is made the next time you play.");
+    }
+
+    static void CopyTree(string from, string to, bool skipCache)
+    {
+        Directory.CreateDirectory(to);
+        foreach (string f in Directory.GetFiles(from)) File.Copy(f, Path.Combine(to, Path.GetFileName(f)), true);
+        foreach (string d in Directory.GetDirectories(from))
+            if (!skipCache || !string.Equals(Path.GetFileName(d), "cache", StringComparison.OrdinalIgnoreCase)) CopyTree(d, Path.Combine(to, Path.GetFileName(d)), false);
+    }
+
+    void Restore()
+    {
+        int i = list.SelectedIndex;
+        if (i < 0 || i >= dirs.Count) return;
+        if (Process.GetProcessesByName("sws").Length > 0) { MessageBox.Show(this, "Close the game first.", Text); return; }
+        if (MessageBox.Show(this, "Go back to the save from " + list.Items[i] + "?", Text, MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+        try {
+            if (Directory.Exists(userdata)) {
+                string keep = Path.Combine(backups, DateTime.Now.ToString("yyyyMMdd_HHmmss", System.Globalization.CultureInfo.InvariantCulture) + "_restore");
+                CopyTree(userdata, Path.Combine(keep, "saves"), true);
+                File.WriteAllText(Path.Combine(keep, "files.txt"), "restore");
+            }
+            CopyTree(Path.Combine(dirs[i], "saves"), userdata, false);
+            MessageBox.Show(this, "Done. Your save is back.", Text);
+            Fill();
+        } catch (Exception e) { MessageBox.Show(this, "The save could not be restored: " + e.Message, Text); }
+    }
+}
+
 class ModeDialog : Form
 {
     public bool PlusChosen { get; private set; }

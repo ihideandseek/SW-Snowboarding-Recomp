@@ -127,6 +127,7 @@ constexpr uint8_t  kAllPowers    = 0x0F;         // the four ability bits the en
 constexpr uint32_t kSentinel     = 0xA5A5A5A5;
 
 std::atomic<bool> g_open{false};
+std::atomic<bool> g_started{false};                // a rider has been on a mountain: the save is loaded
 std::atomic<bool> g_pass_items{false}, g_pass_mountains{false}, g_pass_requirements{false};
 std::atomic<bool> g_keep_powers{false}, g_full_focus{false};
 std::atomic<uint32_t> g_seen_items{0}, g_seen_mountains{0}, g_seen_requirements{0};
@@ -973,7 +974,8 @@ void AutoParse() {
 }
 void AutoTick() {
   const double t = SwsNow();
-  if (g_auto.any && t >= g_auto.next) {
+  // Not before the first rider: until then the save may still be loading, and nothing of it may be touched.
+  if (g_auto.any && g_started && t >= g_auto.next) {
     g_auto.next = t + 1.0;
     // Base game + keeps its state instead of applying it once: the first build did it at the title screen, one second
     // after start, and loading the save then put the locks and the money back (run_20261221_003532.log). So every
@@ -1674,20 +1676,22 @@ rex::ui::ImGuiDrawer* g_drawer = nullptr;
 }  // namespace
 
 // ---- condition hooks (run on game threads; they only read/flip atomics) ----
+// They only answer "yes" once a rider has been on a mountain (g_started). At the title screen and while a save is being
+// loaded the game asks its own questions with the same conditions, and must get its own answers.
 extern "C" REX_FUNC(sub_8290A488) {   // ItemUnlockedConditionClip::Evaluate(this) -> bool
   __imp__sub_8290A488(ctx, base);
   ++g_seen_items;
-  if (!(ctx.r3.u32 & 0xFF)) { ++g_false_items; if (g_pass_items) ctx.r3.u64 = 1; }
+  if (!(ctx.r3.u32 & 0xFF)) { ++g_false_items; if (g_pass_items && g_started) ctx.r3.u64 = 1; }
 }
 extern "C" REX_FUNC(sub_829547C8) {   // MountainAvailableConditionClip::Evaluate(this) -> bool
   __imp__sub_829547C8(ctx, base);
   ++g_seen_mountains;
-  if (!(ctx.r3.u32 & 0xFF)) { ++g_false_mountains; if (g_pass_mountains) ctx.r3.u64 = 1; }
+  if (!(ctx.r3.u32 & 0xFF)) { ++g_false_mountains; if (g_pass_mountains && g_started) ctx.r3.u64 = 1; }
 }
 extern "C" REX_FUNC(sub_8299E5E8) {   // RequirementConditionClip::Evaluate(this) -> bool
   __imp__sub_8299E5E8(ctx, base);
   ++g_seen_requirements;
-  if (!(ctx.r3.u32 & 0xFF)) { ++g_false_requirements; if (g_pass_requirements) ctx.r3.u64 = 1; }
+  if (!(ctx.r3.u32 & 0xFF)) { ++g_false_requirements; if (g_pass_requirements && g_started) ctx.r3.u64 = 1; }
 }
 
 // ---- focus hooks ----
@@ -1703,6 +1707,7 @@ extern "C" REX_FUNC(sub_827E0B68) {
   __imp__sub_827E0B68(ctx, base);
   if (Rd32(base, save + 8) != kSentinel) {             // the game wrote it: this is the local rider
     ++g_focus_syncs;
+    if (!g_started.exchange(true)) REXLOG_INFO("sws cheats: first rider, cheats may act now (respect {}, money {})", RespectText(), MoneyText());
     RiderPhysTick(base, self);
     if (g_rider_focus.exchange(self) != self) REXLOG_INFO("sws cheats: local rider FocusComponent {:08X}, mask {:02X}", self, int(base[self + 0x24]));
     if (g_keep_powers && (base[self + 0x24] & kAllPowers) != kAllPowers) {
